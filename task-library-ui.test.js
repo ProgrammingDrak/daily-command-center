@@ -35,3 +35,13 @@ test("the collection recognizes itinerary completion for the matching date and w
   assert.deepEqual(library.completedTaskIds, ["a"]);
   assert.equal(first.properties.status, "open");
 });
+
+test("All Tasks has a Collapse all toggle that folds subtasks under their parents", () => {
+  const script = read("public/js/task-library.js");
+  assert.match(script, /data-collapse-all/);
+  assert.match(script, /isCollapsed:id=>collapsed\.has\(id\)/);
+  assert.match(script, /collapseHtml:node\.hasKids/);
+  assert.match(script, /onCollapse:/);
+  assert.match(script, /"Expand all" : "Collapse all"/);
+  assert.doesNotMatch(script, /task-collection-list[\s\S]*isCollapsed:\(\)=>false\}\);\n\s*const byId/);
+});
