@@ -12,6 +12,9 @@
   let pending;
   let refreshTimer;
   let limit = PAGE_SIZE;
+  // Parent tasks whose subtasks are hidden, kept per view for this page session.
+  const collapsedIds = {"all-tasks": new Set(), someday: new Set()};
+  let parentIds = [];
 
   function tagsOf(row) {
     return Array.isArray(props(row).tags) ? props(row).tags : [];
@@ -53,6 +56,7 @@
         '<label>Schedule<select aria-label="Schedule" data-filter="schedule">'+options([["all","Any schedule"],["scheduled","Scheduled"],["unscheduled","Unscheduled"]])+'</select></label>')+
       '<label>Project<select aria-label="Project" data-filter="project"></select></label></div>'+
       '<div class="task-collection-actions"><button type="button" class="btn btn-primary" data-add-task>'+(isSomeday?'Add idea':'Add task')+'</button>'+
+      '<button type="button" class="btn btn-ghost" data-collapse-all aria-pressed="false">Collapse all</button>'+
       (isSomeday ? "" : '<details><summary>Manage</summary><div class="task-collection-tools"><button type="button" class="btn btn-ghost" data-reading-session>Reading time</button><button type="button" class="btn btn-ghost" data-import>Import</button><button type="button" class="btn btn-ghost" data-projects>Projects</button><button type="button" class="btn btn-ghost" data-categories>Categories</button></div></details>')+'</div>'+
       '<p class="task-collection-count" role="status"></p><div class="it-list-view task-collection-list"></div>'+
       '<button type="button" class="btn btn-ghost task-collection-more" hidden>Show more</button>';
@@ -66,6 +70,7 @@
       });
     }
     root().querySelector("[data-add-task]").onclick = () => taskEditor(null, {idea:isSomeday});
+    root().querySelector("[data-collapse-all]").onclick = toggleCollapseAll;
     if (!isSomeday) {
       root().querySelector("[data-import]").onclick = importProject;
       root().querySelector("[data-projects]").onclick = projectManager;
@@ -104,7 +109,10 @@
     const TM=window.DCC.TaskModel;
     const projected=TM.projectCollection(payload.tasks,{canonicalIds:true});
     const ids=new Set(tasks.map(row=>row.id));
-    const nodes=TM.selectTree(TM.withAncestorContext(projected.filter(ev=>ids.has(ev.id)),projected),{isCollapsed:()=>false});
+    const treeItems=TM.withAncestorContext(projected.filter(ev=>ids.has(ev.id)),projected);
+    const collapsed=collapsedIds[mode];
+    parentIds=TM.selectTree(treeItems,{isCollapsed:()=>false}).filter(node=>node.hasKids).map(node=>node.ev.id);
+    const nodes=TM.selectTree(treeItems,{isCollapsed:id=>collapsed.has(id)});
     const byId=new Map(payload.tasks.map(row=>[row.id,row]));
     const cards = nodes.slice(0,limit).map(node => {
       const ev=node.ev,row=byId.get(ev.id);
@@ -118,6 +126,8 @@
       return window.renderItineraryListRow(ev, {
         done:done(row),
         depth:node.depth,
+        collapseHtml:node.hasKids?'<button type="button" class="wrap-collapse" aria-label="'+(node.collapsed?'Expand':'Collapse')+' '+esc(ev.title)+'" aria-expanded="'+(!node.collapsed)+'">'+(node.collapsed?'▸':'▾')+'</button>':'',
+        onCollapse:() => { if (collapsed.has(ev.id)) collapsed.delete(ev.id); else collapsed.add(ev.id); renderRows(); },
         metaHtml:metadata.filter(Boolean).map(value => '<span class="it-list-context">'+esc(value)+'</span>').join(""),
         onOpen:() => taskEditor(row.id),
         onRadial:done(row)||ev._contextOnly ? null : trigger => window.openTaskRadial(ev,trigger,{onSettled:refresh}),
@@ -142,8 +152,34 @@
     }
     const noun = "task";
     root().querySelector(".task-collection-count").textContent =
-      (cards.length < tasks.length ? cards.length+" of " : "")+tasks.length+" "+noun+(tasks.length === 1 ? "" : "s");
-    root().querySelector(".task-collection-more").hidden = cards.length >= tasks.length;
+      (cards.length < nodes.length ? cards.length+" of " : "")+tasks.length+" "+noun+(tasks.length === 1 ? "" : "s");
+    root().querySelector(".task-collection-more").hidden = cards.length >= nodes.length;
+    syncCollapseAll();
+  }
+
+  function allCollapsed() {
+    const collapsed = collapsedIds[mode];
+    return parentIds.length > 0 && parentIds.every(id => collapsed.has(id));
+  }
+
+  // One button: collapse every parent (nested parents too, so expanding a
+  // top task still shows its subtasks folded), or expand them all again.
+  function toggleCollapseAll() {
+    const collapsed = collapsedIds[mode];
+    if (allCollapsed()) collapsed.clear();
+    else parentIds.forEach(id => collapsed.add(id));
+    limit = PAGE_SIZE;
+    renderRows();
+  }
+
+  function syncCollapseAll() {
+    const button = root()?.querySelector("[data-collapse-all]");
+    if (!button) return;
+    const folded = allCollapsed();
+    button.hidden = parentIds.length === 0;
+    button.textContent = folded ? "Expand all" : "Collapse all";
+    button.setAttribute("aria-pressed", String(folded));
+    button.title = folded ? "Show all subtasks" : "Hide all subtasks under their main tasks";
   }
 
   async function returnIdea(row, button) {
