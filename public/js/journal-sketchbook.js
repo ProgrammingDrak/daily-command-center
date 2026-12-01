@@ -175,7 +175,7 @@
     const fsGlyph = { ...glyphs, pen: "✒" };
     const fsBar = `<div class="jsk-fsbar" role="toolbar" aria-label="Sketchbook tools">
       <div class="jsk-fs-group jsk-fs-pages">
-        <button type="button" data-fs-prev aria-label="Previous page">‹</button><span class="jsk-fs-page" data-fs-page></span><button type="button" data-fs-next aria-label="Next page">›</button><button type="button" data-fs-add aria-label="Add page" ${readOnly ? "hidden" : ""}>+</button>
+        <button type="button" data-fs-prev aria-label="Previous page">‹</button><span class="jsk-fs-page" data-fs-page></span><button type="button" data-fs-next aria-label="Next page">›</button><button type="button" class="jsk-fs-add" data-fs-add aria-label="Add page" title="Add a page (or pull past the bottom)" ${readOnly ? "hidden" : ""}>+ Page</button>
       </div>
       <div class="jsk-fs-group jsk-fs-tools" ${readOnly ? "hidden" : ""}>
         ${fsTools.map(key => `<button type="button" data-fs-tool="${key}" aria-pressed="false" aria-label="${toolInfo[key][1]}" title="${toolInfo[key][1]}">${fsGlyph[key] || "◇"}</button>`).join("")}

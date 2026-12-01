@@ -220,10 +220,40 @@
     });
     zone.querySelector("[data-journal-minimize]").addEventListener("click", minimize);
     zone.querySelector("[data-journal-close]").addEventListener("click", close);
-    zone.querySelector(".vault-journal-sensor").addEventListener("click", () => {
-      pinned = !pinned;
+    const sensor = zone.querySelector(".vault-journal-sensor");
+    const setPinned = (value) => {
+      pinned = value;
       zone.classList.toggle("pinned", pinned);
-      zone.querySelector(".vault-journal-sensor").setAttribute("aria-expanded", String(pinned));
+      sensor.setAttribute("aria-expanded", String(pinned));
+    };
+    let pulled = false;
+    sensor.addEventListener("click", () => {
+      if (pulled) { pulled = false; return; }
+      setPinned(!pinned);
+    });
+    // Touch: pull the handle down to show the controls, like a notes app.
+    sensor.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse") return;
+      const startY = event.clientY;
+      pulled = false;
+      const move = (next) => {
+        if (next.clientY - startY > 18 && !pinned) { pulled = true; setPinned(true); }
+        else if (startY - next.clientY > 18 && pinned) { pulled = true; setPinned(false); }
+      };
+      const done = () => {
+        sensor.removeEventListener("pointermove", move);
+        sensor.removeEventListener("pointerup", done);
+        sensor.removeEventListener("pointercancel", done);
+      };
+      try { sensor.setPointerCapture(event.pointerId); } catch { /* still works without capture */ }
+      sensor.addEventListener("pointermove", move);
+      sensor.addEventListener("pointerup", done);
+      sensor.addEventListener("pointercancel", done);
+    });
+    // Back to the page (touch): the controls tuck away again.
+    zone.parentElement?.addEventListener("pointerdown", (event) => {
+      if (!pinned || event.pointerType === "mouse" || zone.contains(event.target)) return;
+      setPinned(false);
     });
     zone.querySelectorAll("[data-journal-menu]").forEach((button) => {
       button.addEventListener("click", () => toggleMenu(button.dataset.journalMenu, button));

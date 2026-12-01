@@ -413,6 +413,12 @@
   margin: 0 4px;
   background: var(--line);
 }
+/* Labeled, so it reads as "new page", not as a tool. */
+.journal-sketchbook .jsk-fsbar .jsk-fs-add {
+  white-space: nowrap;
+  padding: 4px 10px;
+  font-weight: 600;
+}
 .jsk-fsbar .jsk-fs-page {
   min-width: 46px;
   text-align: center;
