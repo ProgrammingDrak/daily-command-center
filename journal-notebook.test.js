@@ -103,3 +103,13 @@ test("rich page objects and pressure strokes persist without escaping their comm
     assert.throws(() => pack("", [[]], ["dotted"], [[{ ...objects[0][2], media }]]), /image/);
   }
 });
+
+test("a journal read back from the vault keeps its drawings", () => {
+  const J = require("./public/js/journal-notebook.js");
+  const body = J.pack("text", [[{ color: "#111111", size: 3, tool: "fineliner", points: [[1, 1, 0.5], [2, 2, 0.5]] }]], ["dotted"], [[]], [null]);
+  for (const tail of ["\n", "\n\n", "\r\n", "  \n"]) {
+    const out = J.unpack(body + tail);
+    assert.strictEqual(out.text, "text");
+    assert.strictEqual(out.pages[0].length, 1);
+  }
+});
