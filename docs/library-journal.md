@@ -29,6 +29,24 @@ Every journal has one body format: Markdown text, then the hidden drawing block
 The vault schema keeps journals under `journal/YYYY/`, so notebooks and task
 journals live under the year they were made.
 
+## Autosave (every journal)
+
+`JournalSurface.AUTOSAVE` is one rule for every journal that saves itself:
+
+- about 1.2 s after the pen lifts, if nothing else is drawn or typed;
+- at least every 10 s during nonstop writing, between strokes;
+- at once on **Minimize** of the full-screen sketchbook;
+- at once when the app is hidden or the page is left.
+
+A save never starts while the pen is down. A failed save keeps the changes and
+retries (5 s, 15 s, 60 s); a conflict (409) stops and says so. The full-screen
+bar shows a small fixed-width state (Unsaved / Saving… / ✓ Saved / Not saved)
+with no pop-ups, so the toolbar never moves while you write.
+
+Task journals and the vault-editor day journal pass `save` and use this rule.
+The Library already saves each change on the device within 0.7 s
+(`JournalDrafts`), then syncs; it shows its local state in the same indicator.
+
 ## Send pages
 
 Every sketchbook that can reach the vault has **Send pages** (menu and the

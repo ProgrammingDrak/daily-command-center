@@ -1,4 +1,4 @@
-/* global JournalDrafts, document, innerWidth, caches */
+/* global JournalDrafts, document, innerWidth, caches, indexedDB */
 const { chromium } = await import(process.env.QA_PLAYWRIGHT_MODULE || "playwright-core");
 import assert from "node:assert/strict";
 import { writeFile, mkdir } from "node:fs/promises";

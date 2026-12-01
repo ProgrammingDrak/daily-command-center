@@ -106,7 +106,16 @@
   const randomTail = () =>
     Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("");
   const isBusy = () => !!entry?.isBusy() || attaching;
+  // The Library saves on the device first (JournalDrafts), so the sketchbook's
+  // full-screen indicator shows the local save state.
+  function saveState() {
+    if (!entry?.saveState) return;
+    if (/failed/i.test(localLabel)) entry.saveState("error", localLabel);
+    else if (/^Saving/.test(localLabel)) entry.saveState("saving", "Saving…");
+    else if (/^(Saved locally|Local copy ready)/.test(localLabel)) entry.saveState("saved", "Saved on this device");
+  }
   function status() {
+    saveState();
     const text = [localLabel, remoteLabel].filter(Boolean).join(" · ");
     root.querySelector("[data-status]")?.replaceChildren(document.createTextNode(text));
     live.textContent = text;

@@ -25,6 +25,78 @@
   // Every journal has typed text plus drawing pages. No journal turns this off.
   const RULES = Object.freeze({ notebook: true });
 
+  // Autosave, the same for every journal that passes `save`:
+  // - after a short pause with the pen up (never during a stroke),
+  // - at least every MAX_WAIT while you keep writing (between strokes),
+  // - at once when the full-screen sketchbook is minimized,
+  // - at once when the app is hidden or the page is left.
+  // A failed save keeps the changes and retries; a conflict stops and says so.
+  const AUTOSAVE = Object.freeze({ delay: 1200, maxWait: 10000, retry: [5000, 15000, 60000] });
+
+  function autosave(entry, save, report) {
+    let timer = null, running = null, dirty = false, firstChange = 0, failures = 0, stopped = false;
+    const say = (state, text) => { try { entry.saveState?.(state, text); report?.(state, text); } catch { /* display only */ } };
+    async function run() {
+      clearTimeout(timer);
+      if (running) { await running.catch(() => {}); return run(); }
+      if (stopped || !dirty) return;
+      // A stroke in progress is never cut off; try again right after it.
+      if (entry.isBusy()) { timer = setTimeout(() => run().catch(() => {}), 300); return; }
+      dirty = false;
+      firstChange = 0;
+      say("saving", "Saving…");
+      running = Promise.resolve().then(save);
+      try {
+        await running;
+        failures = 0;
+        if (dirty) say("pending", "Unsaved changes");
+        else say("saved", "Saved");
+      } catch (error) {
+        dirty = true;
+        if (error?.status === 409) {
+          stopped = true;
+          say("error", "Not saved: changed on another device");
+        } else {
+          say("error", "Not saved yet. Retrying");
+          timer = setTimeout(() => run().catch(() => {}), AUTOSAVE.retry[Math.min(failures++, AUTOSAVE.retry.length - 1)]);
+        }
+        throw error;
+      } finally {
+        running = null;
+      }
+    }
+    const now = () => run().catch(() => {});
+    const hidden = () => { if (document.visibilityState === "hidden") now(); };
+    const leaving = (event) => {
+      if (!dirty && !running) return;
+      now();
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", now);
+    window.addEventListener("beforeunload", leaving);
+    return {
+      changed() {
+        if (stopped) return;
+        dirty = true;
+        firstChange ||= Date.now();
+        say("pending", "Unsaved changes");
+        clearTimeout(timer);
+        const waited = Date.now() - firstChange;
+        timer = setTimeout(now, waited >= AUTOSAVE.maxWait ? 0 : AUTOSAVE.delay);
+      },
+      now: run,
+      unsaved: () => dirty || !!running,
+      stop() {
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", hidden);
+        window.removeEventListener("pagehide", now);
+        window.removeEventListener("beforeunload", leaving);
+      }
+    };
+  }
+
   const DAY_RE = /^journal\/\d{4}\/\d{4}-\d{2}-\d{2}$/;
   const NOTEBOOK_RE = /^journal\/\d{4}\/notebooks\/[a-z0-9][a-z0-9-]{2,95}$/;
   const TASK_RE = /^journal\/\d{4}\/tasks\/[a-z0-9-]{8,96}$/;
@@ -66,8 +138,15 @@
   //   upload(file)     uploads an attachment, resolves { markdown?, ref } (optional)
   //   pageTransfer     from vaultPages() (optional)
   //   onAttachment     a host's own attach flow, used instead of upload+insert (optional)
+  //   save()           persists entry.read(); turns on AUTOSAVE (optional). Hosts
+  //                    with their own local-first saving (the Library) leave it
+  //                    out and report state with entry.saveState(state, text).
+  //   onSaveState      (state, text) for the host's own status line (optional)
+  // With `save`, the entry also has saveNow() and unsaved().
   function mount({ cover, text, format, body = "", readOnly = false, label = "Journal text", placeholder,
-    onChange = () => {}, upload, onAttachment, onUploadError = () => {}, onSketchMinimize, pageTransfer = null }) {
+    onChange = () => {}, upload, onAttachment, onUploadError = () => {}, onSketchMinimize, pageTransfer = null,
+    save, onSaveState }) {
+    let saver = null;
     const editor = window.DCC?.CompletionMemories?.mountJournalEntry;
     if (!editor) throw new Error("The journal editor is unavailable. Reload DCC and retry.");
     let entry;
@@ -86,12 +165,24 @@
     entry = editor(cover, text, body || "", {
       ...RULES,
       readOnly,
-      onChange,
+      onChange: () => { saver?.changed(); onChange(); },
       onAttachment: attach,
       onNotebookImage: readOnly ? undefined : upload,
-      onSketchMinimize,
+      // Minimizing saves at once, before the host's own minimize step.
+      onSketchMinimize: () => { saver?.now().catch(() => {}); onSketchMinimize?.(); },
       pageTransfer: readOnly ? null : pageTransfer
     });
+    if (save && !readOnly) {
+      saver = autosave(entry, () => save(entry.read()), onSaveState);
+      entry.saveNow = saver.now;
+      entry.unsaved = saver.unsaved;
+      const destroy = entry.destroy;
+      entry.destroy = () => {
+        if (saver.unsaved()) saver.now().catch(() => {});
+        saver.stop();
+        destroy();
+      };
+    }
     if (format && !readOnly) entry.mountFormatting(format);
     if (!readOnly) {
       text.setAttribute("role", "textbox");
@@ -138,5 +229,5 @@
     };
   }
 
-  return { RULES, GROUPS, mount, vaultPages, kindOf, titleOf, isJournalSlug, request, json };
+  return { RULES, AUTOSAVE, GROUPS, mount, vaultPages, kindOf, titleOf, isJournalSlug, request, json };
 });

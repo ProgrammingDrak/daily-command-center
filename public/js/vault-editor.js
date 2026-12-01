@@ -248,13 +248,14 @@
       cover, text: prev, format: q("#ed-format-tools"), body: body.value,
       label: "Journal entry", placeholder: "Write your journal entry…",
       onAttachment: uploadAttachment, upload: uploadNotebookImage,
-      // Minimizing the full-screen sketchbook writes the note and keeps the editor open.
-      onSketchMinimize: () => { save({ stay: true }); },
+      // Autosave while writing and on minimize (JournalSurface.AUTOSAVE). It
+      // keeps the editor open and never shows a pop-up.
+      save: () => save({ quiet: true }),
       // Pages can be sent once the note exists. A move saves this note right
       // after, so the moved pages do not stay here too.
       pageTransfer: state.slug ? window.JournalSurface.vaultPages({
         source: () => state.slug,
-        afterSend: (_result, { mode }) => { if (mode === "move") setTimeout(() => save({ stay: true }), 0); },
+        afterSend: (_result, { mode }) => { if (mode === "move") setTimeout(() => entry?.saveNow?.().catch(() => {}), 0); },
       }) : null,
     }) : null;
     if (entry) {
@@ -536,13 +537,17 @@
   // the optimistic-lock hash.
   async function save(options) {
     const state = st;
-    while (state && state.saving) await state.saving;
+    while (state && state.saving) await state.saving.catch(() => {});
     if (!state || st !== state) return;
     state.saving = persist(state, options || {});
     try { await state.saving; } finally { state.saving = null; }
   }
 
-  async function persist(state, { stay = false } = {}) {
+  // `quiet` is autosave: no toasts, and a failure throws so the journal's
+  // autosave keeps the changes and shows "Not saved" in the sketchbook.
+  async function persist(state, { stay = false, quiet = false } = {}) {
+    if (quiet) stay = true;
+    const say = quiet ? () => {} : toast;
     const st = state;
     const q = (sel) => inner().querySelector(sel);
     const title = q("#ed-title").value.trim();
@@ -565,17 +570,22 @@
           body: JSON.stringify({ frontmatter: fm, body: bodyText, expectedHash: st.hash, message: `update ${st.slug}` }),
         });
         data = await res.json();
-        if (res.status === 409) { saveBtn.disabled = false; toast("This note changed elsewhere — reload before saving", "error"); return; }
+        if (res.status === 409) {
+          saveBtn.disabled = false;
+          if (quiet) throw Object.assign(new Error("This note changed elsewhere"), { status: 409 });
+          say("This note changed elsewhere — reload before saving", "error");
+          return;
+        }
         if (!res.ok) throw new Error(data.error || "save failed");
         if (stay) {
           // Autosave keeps the editor open; the next write uses the new hash.
           st.hash = data.hash;
           saveBtn.disabled = false;
-          toast("Sketch saved");
+          say("Sketch saved");
           return;
         }
         const savedSlug = st.slug;
-        toast("Saved"); close(); ctx.onSaved(savedSlug);
+        say("Saved"); close(); ctx.onSaved(savedSlug);
       } else {
         res = await fetch("/api/vault/create", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -597,17 +607,21 @@
           st.hash = data.node && data.node.hash;
           st.promoteFrom = null;
           saveBtn.disabled = false;
-          toast("Sketch saved to " + data.slug);
+          say("Sketch saved to " + data.slug);
           return;
         }
         if (promoted) {
-          toast("Promoted to " + data.slug);
+          say("Promoted to " + data.slug);
         } else {
-          toast("Created " + data.slug);
+          say("Created " + data.slug);
         }
         close(); ctx.onSaved(data.slug);
       }
-    } catch (e) { saveBtn.disabled = false; toast(e.message, "error"); }
+    } catch (e) {
+      saveBtn.disabled = false;
+      if (quiet) throw e;
+      say(e.message, "error");
+    }
   }
 
   window.VaultEditor = {

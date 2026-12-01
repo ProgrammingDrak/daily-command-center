@@ -593,3 +593,10 @@
 .jsk-send button { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; background: var(--surface-raised); color: var(--ink); font: inherit; cursor: pointer; }
 .jsk-send [data-send-go] { background: var(--brand, #3b82f6); border-color: var(--brand, #3b82f6); color: #fff; }
 .jsk-send [data-send-go]:disabled { opacity: 0.6; cursor: wait; }
+
+/* Autosave state in the full-screen bar: small and calm, never a pop-up. */
+.jsk-save-state { flex: 0 0 auto; width: 5.2em; text-align: right; font-size: 12px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; align-self: center; padding: 0 4px; }
+@media (max-width: 600px) { .jsk-save-state { width: 4.6em; font-size: 11px; } }
+.jsk-save-state[data-state="saved"] { color: var(--success, #3f8f5a); }
+.jsk-save-state[data-state="error"] { color: var(--danger, #c2413b); font-weight: 600; }
+.journal-sketchbook:not(.is-fullscreen) .jsk-save-state { display: none; }

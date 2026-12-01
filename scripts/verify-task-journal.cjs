@@ -1,3 +1,4 @@
+/* global __dirname, process, console, window, document, Event */
 // Task journals mount the shared journal (JournalSurface): the vault owner saves
 // to a vault note and can send pages; other accounts save to the database.
 "use strict";
@@ -13,7 +14,7 @@ const root = path.resolve(__dirname, "..");
     page.on("pageerror", (e) => errors.push(e.message));
     await page.route("https://task.test/**", (r) => r.fulfill({ contentType: "text/html", body: "<!doctype html><main id=host></main>" }));
     await page.goto("https://task.test/");
-    for (const f of ["public/css/tokens.css", "public/css/completion-memories.css", "public/css/journal-sketchbook.css"]) await page.addStyleTag({ path: path.join(root, f) });
+    for (const f of ["public/css/tokens.css", "public/css/core-ui.css", "public/css/completion-memories.css", "public/css/journal-sketchbook.css"]) await page.addStyleTag({ path: path.join(root, f) });
     await page.evaluate((vault) => {
       window.calls = [];
       const reply = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
@@ -48,7 +49,7 @@ const root = path.resolve(__dirname, "..");
       };
       window.blockId = blockId;
     }, vault);
-    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-sketchbook.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
+    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/core-ui.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-sketchbook.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
       await page.addScriptTag({ path: path.join(root, f) });
     await page.evaluate(() => { window.taskView = window.DCC.CompletionMemories.mountTaskPhotos(document.getElementById("host"), window.blockId, "Call Ben", false); });
     const text = page.getByRole("textbox", { name: "Task journal", exact: true });
@@ -79,6 +80,52 @@ const root = path.resolve(__dirname, "..");
       await d.waitFor({ state: "detached" });
       const sent = (await page.evaluate(() => window.calls)).find((c) => c.url === "/api/vault/journal-pages");
       assert.equal(sent.body.target, "journal/2026/notebooks/clever-abc123");
+
+      // Full-screen sketchbook autosaves: after a pause, at once on Minimize,
+      // and at once when the app is hidden. Never while the pen is down.
+      await page.evaluate(() => {
+        window.penDown = false;
+        window.midStroke = 0;
+        document.addEventListener("pointerdown", () => (window.penDown = true), true);
+        document.addEventListener("pointerup", () => (window.penDown = false), true);
+        const real = window.fetch;
+        window.fetch = (url, o = {}) => { if (o.method === "PUT" && window.penDown) window.midStroke++; return real(url, o); };
+      });
+      const puts = async () => (await page.evaluate(() => window.calls)).filter((c) => c.method === "PUT");
+      const strokesIn = (call) => (call.body.body.match(/"points"/g) || []).length;
+      const draw = async (n) => {
+        const box = await page.locator(".jsk-overlay.open [data-canvas]").first().boundingBox();
+        await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * (0.12 + n * 0.04));
+        await page.mouse.down();
+        for (let k = 1; k <= 8; k++) await page.mouse.move(box.x + box.width * (0.2 + k * 0.05), box.y + box.height * (0.12 + n * 0.04));
+        await page.mouse.up();
+      };
+      await page.locator("[data-expand]").first().click();
+      await page.waitForSelector(".jsk-overlay.open .journal-sketchbook.is-fullscreen");
+      let before = (await puts()).length;
+      await draw(0);
+      assert.equal(await page.locator(".jsk-overlay.open [data-save-state]").first().innerText(), "Unsaved");
+      await page.waitForTimeout(2200);
+      assert.equal((await puts()).length, before + 1, "one save after a pause");
+      assert.equal(await page.locator(".jsk-overlay.open [data-save-state]").first().innerText(), "✓ Saved");
+      before = (await puts()).length;
+      await draw(1);
+      await page.locator(".jsk-overlay.open [data-fs-minimize]").first().click();
+      await page.waitForTimeout(400);
+      assert.equal((await puts()).length, before + 1, "Minimize saves at once");
+      const afterMinimize = (await puts()).at(-1);
+      await page.locator("[data-expand]").first().click();
+      await page.waitForSelector(".jsk-overlay.open .journal-sketchbook.is-fullscreen");
+      before = (await puts()).length;
+      await draw(2);
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForTimeout(400);
+      assert.equal((await puts()).length, before + 1, "hiding the app saves at once");
+      assert.ok(strokesIn((await puts()).at(-1)) > strokesIn(afterMinimize), "the newest stroke is saved");
+      assert.equal(await page.evaluate(() => window.midStroke), 0, "no save starts during a stroke");
     } else {
       const save = saves.find((c) => c.url.startsWith("/api/completion-memories"));
       assert.ok(save, "other accounts save to the database");

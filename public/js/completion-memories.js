@@ -581,6 +581,8 @@
     return {
       read, insert, mountFormatting,
       isBusy: () => book?.isBusy() || false,
+      // Save state shown in the sketchbook (quietly, in its full-screen bar).
+      saveState: (state, text) => book?.setSaveState?.(state, text),
       readCommitted: () => book ? window.JournalNotebook.pack(readText(), book.readCommitted(), book.readTemplates(), book.readObjects(), book.readPapers()) : readText(),
       setPhotos(next) {
         photos = next;
@@ -670,7 +672,7 @@
       .catch(() => false));
   const journalRequest = (url, body) => window.JournalSurface.request(url, window.JournalSurface.json("POST", body));
   function vaultTaskStore(blockId, title, legacy) {
-    let slug = null, hash = null;
+    let slug = null, hash = null, frontmatter = null;
     const nodePath = () => "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
     return {
       vault: true,
@@ -680,6 +682,7 @@
         if (found.node) {
           slug = found.slug;
           hash = found.node.hash;
+          frontmatter = found.node.frontmatter;
           return found.node.body || "";
         }
         return legacy || "";
@@ -689,13 +692,13 @@
           const made = await journalRequest("/api/vault/journal", { kind: "task", blockId, title, body });
           slug = made.slug;
           hash = made.node.hash;
+          frontmatter = made.node.frontmatter;
           // Made on another device in the meantime: never overwrite it.
           if (!made.created && (made.node.body || "") !== body) throw Object.assign(new Error("conflict"), { status: 409 });
           return;
         }
-        const current = await window.JournalSurface.request(nodePath(), { cache: "no-store" });
         const saved = await window.JournalSurface.request(nodePath(), window.JournalSurface.json("PUT", {
-          frontmatter: current.frontmatter, body, expectedHash: hash, message: `task journal ${slug}`,
+          frontmatter, body, expectedHash: hash, message: `task journal ${slug}`,
         }));
         hash = saved.hash;
       },
@@ -716,39 +719,11 @@
       ? vaultTaskStore(blockId, title, row()?.reflection)
       : databaseTaskStore(row);
     const body = await store.load();
-    let timer = null, saving = null, dirty = false, stopped = false, editor;
     const say = (text) => { status.textContent = text; };
-    async function saveNow() {
-      clearTimeout(timer);
-      if (stopped || readOnly) return;
-      while (saving) await saving;
-      if (!dirty) return;
-      if (editor.isBusy()) { timer = setTimeout(saveNow, 700); return; }
-      dirty = false;
-      say("Saving…");
-      saving = store.save(editor.read());
-      try {
-        await saving;
-        say("Journal saved.");
-      } catch (error) {
-        dirty = true;
-        if (error.status === 409) {
-          stopped = true;
-          say("This journal changed on another device. Your text stays here: copy it, then reopen the task.");
-        } else say(error.message);
-        throw error;
-      } finally {
-        saving = null;
-      }
-    }
-    const changed = () => {
-      dirty = true;
-      say("Unsaved changes");
-      clearTimeout(timer);
-      timer = setTimeout(() => saveNow().catch(() => {}), 1500);
-    };
+    let editor;
     const uploadToVault = store.vault ? async (file) => {
-      if (!store.slug()) { dirty = true; await saveNow(); }
+      // A new task journal is created first, so the upload has a note to belong to.
+      if (!store.slug()) await store.save(editor.read());
       const form = new FormData();
       form.append("file", file, file.name);
       form.append("slug", store.slug());
@@ -757,24 +732,25 @@
     editor = window.JournalSurface.mount({
       cover, text: story, format: tools, body, readOnly,
       label: "Task journal", placeholder: "What was this task like?",
-      onChange: changed,
+      // Autosave (JournalSurface.AUTOSAVE): the same rule as every journal.
+      save: (markdown) => store.save(markdown),
+      onSaveState: (state, text) => say(state === "saved" ? "Journal saved." :
+        text === "Not saved: changed on another device" ? "This journal changed on another device. Your text stays here: copy it, then reopen the task." : text),
       upload: uploadToVault,
       onUploadError: (error) => say(error.message),
-      onSketchMinimize: () => { saveNow().catch(() => {}); },
       pageTransfer: store.vault ? window.JournalSurface.vaultPages({
         source: () => store.slug(),
-        // A move changes this journal too: save it before and after.
-        async beforeSend() { dirty = dirty || !store.slug(); await saveNow(); },
+        // Save first, so the journal exists and a move starts from saved pages.
+        async beforeSend() { if (!store.slug()) await store.save(editor.read()); else await editor.saveNow?.(); },
       }) : null,
     });
     return {
       editor,
-      saveNow,
-      destroy() {
-        if (dirty && !stopped) saveNow().catch(() => {});
-        clearTimeout(timer);
-        editor.destroy();
+      async saveNow() {
+        if (editor.unsaved?.()) return editor.saveNow();
+        if (!readOnly) say("Journal saved.");
       },
+      destroy: () => editor.destroy(),
     };
   }
 

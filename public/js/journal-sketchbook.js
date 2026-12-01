@@ -186,10 +186,10 @@
         </span>
       </div>
       <div class="jsk-fs-group jsk-fs-actions">
-        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
+        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
       </div>
     </div>
-    <div class="jsk-fs-float"><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
+    <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
     stage.innerHTML = fsBar + `<div class="jsk-menu" role="group" aria-label="Sketchbook menu">
       <button type="button" class="jsk-collapse" data-collapse data-notebook-toggle aria-expanded="false" aria-controls="${panelId}">Sketchbook <span data-chevron aria-hidden="true">›</span></button>
       <button type="button" class="jsk-fullscreen-button" data-expand aria-haspopup="dialog" aria-label="Open sketchbook full screen"><span aria-hidden="true">⤢</span> Full screen</button>
@@ -1587,6 +1587,18 @@
         return pages.map((page) => page.strokes.map(toStored));
       },
       isBusy() { return input.isBusy(); },
+      // Quiet save state for the full-screen bar: no pop-ups while writing.
+      // Only a failure is announced (through the status line).
+      setSaveState(state, text) {
+        if (disposed) return;
+        stage.querySelectorAll("[data-save-state]").forEach((el) => {
+          el.dataset.state = state || "";
+          // Short labels in a fixed-width slot: the toolbar never shifts.
+          el.textContent = { saved: "✓ Saved", saving: "Saving…", pending: "Unsaved", error: "Not saved" }[state] || "";
+          el.title = text || "";
+        });
+        if (state === "error") status(text);
+      },
       readPapers() { return pages.map(page => clone(page.paperSettings)); },
       readCommitted() { return pages.map(page => page.strokes.map(toStored)); },
       readTemplates() {
