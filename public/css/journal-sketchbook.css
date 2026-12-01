@@ -602,3 +602,25 @@
 .jsk-save-state[data-state="saved"] { color: var(--success, #3f8f5a); }
 .jsk-save-state[data-state="error"] { color: var(--danger, #c2413b); font-weight: 600; }
 .journal-sketchbook:not(.is-fullscreen) .jsk-save-state { display: none; }
+
+/* Pull past the end of the page: a calm hint, then "Release for …". */
+.journal-sketchbook .jsk-pull { display: none; }
+.journal-sketchbook.is-fullscreen .jsk-pull:not([hidden]) {
+  display: block;
+  position: fixed;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%) scale(calc(0.9 + 0.1 * var(--pull, 0)));
+  opacity: calc(0.4 + 0.6 * var(--pull, 0));
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface-overlay, #1d2a3d);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.journal-sketchbook.is-fullscreen .jsk-pull[data-edge="bottom"] { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.journal-sketchbook.is-fullscreen .jsk-pull[data-edge="top"] { top: calc(72px + env(safe-area-inset-top, 0px)); }
+.journal-sketchbook.is-fullscreen .jsk-pull[data-ready="true"] { background: var(--brand, #3b82f6); border-color: var(--brand, #3b82f6); color: #fff; }

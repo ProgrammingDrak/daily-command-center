@@ -189,6 +189,7 @@
         <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
       </div>
     </div>
+    <div class="jsk-pull" data-pull hidden aria-hidden="true"></div>
     <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
     stage.innerHTML = fsBar + `<div class="jsk-menu" role="group" aria-label="Sketchbook menu">
       <button type="button" class="jsk-collapse" data-collapse data-notebook-toggle aria-expanded="false" aria-controls="${panelId}">Sketchbook <span data-chevron aria-hidden="true">›</span></button>
@@ -508,12 +509,60 @@
       if (touches.length >= 2 || !fingersDraw)
         touchScroll = { y: averageY(event.touches), top: q(".jsk-gallery").scrollTop };
     }, { passive: true });
+    // Pull past the end of the page, like a notes app: past the bottom turns to
+    // the next page (a new one on the last page); past the top, the previous one.
+    const PULL = 110;
+    let pull = 0;
+    function pullTarget(amount) {
+      if (amount > 0) return index < pages.length - 1 ? "next" : !readOnly && pages.length < JournalNotebook.MAX_PAGES ? "new" : null;
+      if (amount < 0) return index > 0 ? "previous" : null;
+      return null;
+    }
+    function showPull(amount) {
+      pull = amount;
+      const hint = q("[data-pull]");
+      const target = pullTarget(amount);
+      const size = Math.abs(amount);
+      if (!target || size < 24) { hint.hidden = true; return; }
+      const ready = size >= PULL;
+      const words = { next: "next page", new: "a new page", previous: "previous page" }[target];
+      hint.hidden = false;
+      hint.dataset.edge = amount > 0 ? "bottom" : "top";
+      hint.dataset.ready = String(ready);
+      hint.textContent = ready ? `Release for ${words}` : `${amount > 0 ? "↑" : "↓"} Pull for ${words}`;
+      hint.style.setProperty("--pull", String(Math.min(1, size / PULL)));
+    }
+    function releasePull() {
+      const amount = pull, target = pullTarget(amount);
+      showPull(0);
+      if (Math.abs(amount) < PULL || !target) return;
+      if (target === "new") {
+        q("[data-add-page]").click();
+        status(`Page ${pages.length} added.`);
+      } else if (target === "next") turn(index + 1);
+      else {
+        turn(index - 1);
+        // Coming back up lands at the bottom of the previous page.
+        const gallery = q(".jsk-gallery");
+        gallery.scrollTop = gallery.scrollHeight;
+      }
+    }
     paperBox.addEventListener("touchmove", event => {
       // A pen stroke started on this contact (pen pointer events arrive first).
-      if (input.state.activePointerType === "pen") touchScroll = null;
-      if (touchScroll && full) q(".jsk-gallery").scrollTop = touchScroll.top - (averageY(event.touches) - touchScroll.y);
+      if (input.state.activePointerType === "pen") { touchScroll = null; showPull(0); }
+      if (!touchScroll || !full) return;
+      const gallery = q(".jsk-gallery");
+      const wanted = touchScroll.top - (averageY(event.touches) - touchScroll.y);
+      const max = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
+      gallery.scrollTop = wanted;
+      showPull(wanted > max ? wanted - max : wanted < 0 ? wanted : 0);
     }, { passive: true });
-    paperBox.addEventListener("touchend", event => { if (!event.touches.length) touchScroll = null; }, { passive: true });
+    paperBox.addEventListener("touchend", event => {
+      if (event.touches.length) return;
+      if (touchScroll) releasePull();
+      touchScroll = null;
+    }, { passive: true });
+    paperBox.addEventListener("touchcancel", () => { touchScroll = null; showPull(0); }, { passive: true });
     function iconButton(key, labelOverride) {
       const info = toolInfo[key];
       return `<button type="button" data-tool="${key}" aria-pressed="false" data-tooltip="${info[1]}"><span class="jsk-icon" aria-hidden="true">${glyphs[key] || "◇"}</span><span>${labelOverride || info[1]}</span></button>`;
