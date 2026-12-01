@@ -26,7 +26,7 @@ module.exports = function mountLibraryReview(app, root) {
     res.json({ ok: true });
   });
   app.get("/api/me", (_req, res) =>
-    res.json({ userId: 1, workspaceId: options.owner, username: "review", role: "admin" })
+    res.json({ userId: 1, workspaceId: options.owner, username: "review", role: "admin", personalVault: true })
   );
   app.get("/api/completion-memories", (_req, res) => res.json([]));
   app.get("/api/itinerary-journal-photos", (_req, res) => res.json([]));
@@ -72,8 +72,34 @@ module.exports = function mountLibraryReview(app, root) {
     options.writes++;
     res.json(next);
   });
-  app.post("/api/vault/notebook-page-ingest", (_req, res) => res.json({ ok: true, hash: "notebook-review" }));
-  app.delete("/api/vault/notebook/:notebookId", (req, res) => res.json({ ok: true, removed: false, slug: "notebooks/review" }));
+  const JournalNotebook = require(path.join(root, "public/js/journal-notebook.js"));
+  app.post("/api/vault/journal", (req, res) => {
+    if (req.body.kind !== "notebook") return res.status(400).json({ error: "review supports notebooks" });
+    const slug = req.body.slug || `journal/2026/notebooks/${String(req.body.title).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${String(counter).padStart(6, "0")}`;
+    if (notes.has(slug)) return res.json({ slug, node: notes.get(slug), created: false });
+    const converted = req.body.migratedFrom && [...notes.values()].find((n) => n.frontmatter.migrated_from === req.body.migratedFrom);
+    if (converted) return res.json({ slug: converted.slug, node: converted, created: false });
+    notes.set(slug, {
+      slug,
+      frontmatter: { type: "journal", journal_kind: "notebook", title: req.body.title, created: "2026-11-25", ...(req.body.migratedFrom ? { migrated_from: req.body.migratedFrom } : {}) },
+      body: req.body.body || "",
+      hash: "review-" + counter++
+    });
+    res.status(201).json({ slug, node: notes.get(slug), created: true });
+  });
+  app.post("/api/vault/journal-pages", (req, res) => {
+    const current = notes.get(req.body.target);
+    if (!current) return res.status(404).json({ error: "target journal not found" });
+    try {
+      const next = { ...current, body: JournalNotebook.insertPages(current.body, req.body.pages, req.body.position), hash: "review-" + counter++ };
+      notes.set(next.slug, next);
+      options.writes++;
+      res.json({ slug: next.slug, node: next, added: JournalNotebook.unpack(req.body.pages).pages.length });
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  });
+  app.post("/api/vault/journal-ink-convert", (_req, res) => res.json({ dryRun: true, converted: [], skipped: [], failed: [] }));
   app.post("/api/review/library/options", (req, res) => {
     options.delayMs = Math.min(5000, Math.max(0, Number(req.body.delayMs) || 0));
     options.nextStatus = [0, 409, 503].includes(req.body.nextStatus) ? req.body.nextStatus : 0;
@@ -81,7 +107,6 @@ module.exports = function mountLibraryReview(app, root) {
     res.json(options);
   });
   app.get("/api/review/library/state", (_req, res) => res.json({ notes: [...notes.values()], ...options }));
-  app.get(["/ink", "/ink.html"], (_req, res) => res.redirect(302, "/library"));
+  app.get(["/ink", "/ink.html", "/library/notebook"], (_req, res) => res.redirect(302, "/library"));
   app.get(["/library", "/library.html"], (_req, res) => res.sendFile(path.join(root, "library.html")));
-  app.get("/library/notebook", (_req, res) => res.sendFile(path.join(root, "ink.html")));
 };

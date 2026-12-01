@@ -1,0 +1,133 @@
+# Journal storage design: local vaults, a relay, and a small cloud
+
+Status: **design** (Phase 1 shipped; Phases 2 and 3 are not built yet).
+Decided with Drake on 2026-12-01.
+
+## Goal
+
+Every account gets its own journal vault, and the hosted part stays tiny.
+
+- The **device is the main copy**. Full-resolution files live on devices.
+- The **cloud keeps only what is small**: Markdown, drawings, low-res
+  previews, media manifests, and short-lived relay slots.
+- **Devices back each other up.** A device that wants a full-res file asks for
+  it, and a device that has it hands it over through the relay.
+- Each person chooses where their vault syncs, so DCC does not pay for
+  everyone's photos.
+
+## Phase 1 (shipped): one journal
+
+- One journal module (`JournalSurface`) for days, notebooks and task journals.
+- One note format (Markdown plus the hidden drawing block).
+- Library journals save on the device first (`JournalDrafts`), then sync.
+- **Send pages** between journals.
+- Storage stays as before: the vault owner's journals are in the Mycelium vault.
+  Other accounts' task journals stay in `completion_memories.reflection`,
+  capped at 1,000,000 characters.
+- The sync target is hidden behind the host's save function, so Phase 2 can
+  change where data goes without changing the editor.
+
+## Phase 2: a local vault per account, with a sync target
+
+Each account has a local vault in the browser (IndexedDB, plus OPFS for large
+files). `JournalDrafts` grows into it. The person picks one sync target:
+
+| Target | Who pays | Many devices | Risk |
+|---|---|---|---|
+| Device only | nobody | no | lost if the device or its storage is lost |
+| DCC Cloud | DCC (quota per account) | yes | hosting cost, capped by quota |
+| Own GitHub repo | the person (free for most) | yes | needs a one-time GitHub connection |
+
+Drake's account uses "own GitHub repo" (Mycelium). That makes his vault one
+case of the general model, not an exception.
+
+Rules:
+
+- Text and drawings sync to the target.
+- **Big files are content-addressed** (`media:sha256:<hash>`), the same as the
+  Mycelium media gate v2. Notes hold only the reference.
+- Device-only mode asks the browser for persistent storage
+  (`navigator.storage.persist()`) and shows "Only on this device. Set up sync."
+  Safari can clear site data after about 7 days without a visit unless the app
+  is on the Home Screen.
+- DCC Cloud keeps large files in object storage, not in database rows (on
+  Supabase Pro, database disk costs about 6× more per GB than file storage).
+
+## Phase 2: full resolution stays local; the cloud keeps a reduced copy
+
+This extends the Mycelium media manifest (`docs/media-manifest-spec.md` in the
+vault; resolution order: local full-res, then the original in git, then R2, then
+low-res).
+
+What changes:
+
+1. **The cloud never holds the original** for journal media. It holds:
+   - a low-res derivative (JPEG ≤ 500 KB; 720p for video),
+   - the manifest (hash, size, MIME type, derivative path),
+   - the list of holders (below).
+2. **`local_hint` becomes `holders`**, a list:
+
+   ```json
+   "holders": [
+     { "device": "dev_7f3a…", "label": "Drake's iPad", "verified_at": "2026-12-01" },
+     { "device": "dev_91c2…", "label": "Home PC", "verified_at": "2026-11-28" }
+   ]
+   ```
+
+   A device adds itself after it stores the file and checks the SHA-256. Every
+   copy has the same hash, so copies cannot drift. Any number of devices can hold
+   full res.
+3. **Resolution order on a device:** (1) its own full-res copy, (2) ask a holder
+   through the relay, (3) low-res from the target.
+4. **Safety signal:** when a file has only one holder, the UI shows "Full res
+   on 1 device" and offers to add a holder. If that one device is lost, only the
+   low-res copy remains.
+
+## Phase 3: the relay
+
+The relay moves a full-res file from one device to another. The server holds
+the bytes only between the upload and the pickup.
+
+```
+Device B (wants hash H)            Server (relay)                 Device A (holder of H)
+  POST /relay/requests {H} ──────▶ request R, status "waiting" ─▶ notified (SSE/poll)
+                                                                    uploads H to slot R
+                                   slot R holds bytes (TTL 7d) ◀──
+  notified, GET /relay/R ◀──────── streams bytes
+  checks SHA-256 = H, stores it, adds itself to holders
+  DELETE /relay/R ──────────────▶ bytes deleted at once
+```
+
+Rules:
+
+- **The bytes must match the hash.** The receiver checks SHA-256 before it uses
+  the file, so a bad or wrong upload is rejected.
+- **Short life:** a slot is deleted on pickup, or after 7 days if nobody picks it
+  up. A per-account quota limits the total bytes held.
+- **Same owner only:** a relay request is scoped to one account. Devices are the
+  account's registered devices (DCC already has device pairing).
+- **Private by default:** later, slots can be encrypted end-to-end with a key
+  that only the account's devices share. The server then stores ciphertext it
+  cannot read.
+- **Fallbacks:** export and import a file by hand, or use an optional full-res
+  pool (the person's own bucket, or DCC Cloud within its quota).
+
+Why this fits: the cloud cost is only notes, low-res copies and files in
+transit. Full-resolution storage is spread over the person's own devices, and
+those devices back each other up.
+
+## Phase 3: connect GitHub
+
+- "Connect GitHub" picks or creates a repo. The browser talks to GitHub
+  directly with the person's token, so their notes never pass through DCC.
+- Token: a fine-grained personal access token at first; a GitHub OAuth app
+  later (it needs a small server step for the code exchange and stores nothing).
+- Keep the repo under about 1 GB: only text, drawings, manifests and low-res
+  copies go there.
+
+## Open questions
+
+- Which devices count as holders when an account has shared devices (for
+  example, a family iPad)?
+- Should a "Device only" account be nudged after N days without a sync target?
+- Quota numbers for DCC Cloud and for relay slots.

@@ -1,4 +1,5 @@
-// Mycelium Ink — the writing surface.
+// Journal pen engine — the writing surface. (Started life in the retired
+// Mycelium Ink app; every journal sketchbook uses it now.)
 //
 // This file decides whether the app feels like a notebook or like a toy. Four
 // things carry that weight, and all four are easy to leave out:

@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const S = require("./public/js/ink/strokes.js");
-const Archive = require("./public/js/ink/archive.js");
+const J = require("./public/js/journal-notebook.js");
 function context() {
   const ops = [];
   const ctx = { globalAlpha: 1 };
@@ -84,12 +84,10 @@ test("new stroke settings are snapshots; legacy strokes keep their shape", () =>
   assert.deepEqual(S.deserialize(S.serialize(legacy)), legacy);
   assert.equal(S.modernHighlight(S.newStroke("highlighter")), undefined);
 });
-test("paper metadata survives local data and portable archive without becoming ink", () => {
+test("paper metadata survives serialization without becoming ink", () => {
   const page = S.emptyPage(); page.paper = { type: "cornell", tint: "cream", spacing: 6, margin: false };
   page.strokes.push(sample("brush"));
-  const record = { notebook: { id: "nb_abcdefghijkl", title: "Fixture" }, pages: [{ index: 0, data: S.serialize(page) }] };
-  const archive = Archive.parse(Archive.serialize(Archive.build([record])));
-  assert.deepEqual(S.deserialize(archive.notebooks[0].pages[0].data), page);
+  assert.deepEqual(S.deserialize(S.serialize(page)), page);
   assert.equal(S.isBlank({ ...page, strokes: [] }), true);
   assert.equal(S.pageBounds({ ...page, strokes: [] }), null);
 });
@@ -113,19 +111,13 @@ test("invalid paper settings normalize without breaking old notes", () => {
 });
 
 
-test("vault upload accepts every registered implement and rejects unknown tools/settings", () => {
-  const validate = require("./routes/vault.js").validateNotebookInk;
-  for (const tool of Object.keys(S.TOOLS)) {
-    const page = S.emptyPage(); page.paper = S.normalizePaper({ type: "weekly", tint: "cream" });
-    page.strokes.push(sample(tool));
-    assert.doesNotThrow(() => validate(Buffer.from(S.serialize(page))), tool);
-  }
-  const page = S.emptyPage(); page.strokes.push(sample("eraser"));
-  assert.throws(() => validate(Buffer.from(S.serialize(page))), /invalid stroke/);
-  page.strokes[0].tool = "__proto__";
-  assert.throws(() => validate(Buffer.from(S.serialize(page))), /invalid stroke/);
-  page.strokes[0].tool = "fountain"; page.strokes[0].style.angle = -100;
-  assert.throws(() => validate(Buffer.from(S.serialize(page))), /invalid nib/);
-  page.strokes[0].style.angle = 45; page.paper = { type: "unknown", tint: "white", spacing: 5, margin: true };
-  assert.throws(() => validate(Buffer.from(JSON.stringify(page))), /invalid paper/);
+test("old Ink pages with every implement convert into valid journal pages", () => {
+  const page = S.emptyPage(); page.paper = S.normalizePaper({ type: "weekly", tint: "cream" });
+  for (const tool of Object.keys(S.TOOLS)) page.strokes.push(sample(tool));
+  const out = J.unpack(J.packInk("", [S.serialize(page)], S.normalizePaper));
+  assert.deepEqual(out.pages[0].map(s => s.tool), Object.keys(S.TOOLS));
+  assert.deepEqual(out.papers[0], page.paper);
+  // Unknown tools fall back to the pen; corrupt strokes are dropped, not kept.
+  const bad = { ...S.emptyPage(), strokes: [{ ...sample("pen"), tool: "__proto__" }, { tool: "pen", color: "red", size: 2, pts: [1, 2, 0.5] }] };
+  assert.deepEqual(J.unpack(J.packInk("", [JSON.stringify(bad)], S.normalizePaper)).pages[0].map(s => s.tool), ["pen"]);
 });

@@ -350,6 +350,9 @@ app.get("/api/me", async (req, res) => {
       displayName: user.display_name || null,
       workspaceId: req.workspaceId || req.session.workspaceId || null,
       onboardingState: user.onboarding_state || {},
+      // Journals save to the personal vault only for its owner (admin). Other
+      // accounts keep task journals in the DCC database.
+      personalVault: isAdminSession(req),
     });
   } catch (e) {
     res.status(500).json({ error: e.message });
@@ -1228,11 +1231,11 @@ app.delete("/api/me/slack/claim", async (req, res) => {
 
 // ── Static + Fallback ──
 app.get("/pet/:shareSlug", (req, res) => { res.sendFile(path.join(PROJECT_DIR, "public-pet.html")); });
-// Mycelium is Drake's personal vault. DCC has multiple accounts, so the ink
-// shell must not become a shared authenticated surface by accident.
-app.get(["/ink", "/ink.html"], requireAdmin, (_req, res) => { res.redirect(302, "/library"); });
+// Mycelium is Drake's personal vault. DCC has multiple accounts, so the Library
+// must not become a shared authenticated surface by accident. The retired
+// Mycelium Ink addresses send old bookmarks to the Library.
+app.get(["/ink", "/ink.html", "/library/notebook"], requireAdmin, (_req, res) => { res.redirect(302, "/library"); });
 app.get(["/library", "/library.html"], requireAdmin, (_req, res) => { res.sendFile(path.join(PROJECT_DIR, "library.html")); });
-app.get("/library/notebook", requireAdmin, (_req, res) => { res.sendFile(path.join(PROJECT_DIR, "ink.html")); });
 // Keep existing authentication and account binding ahead of the launch redirect.
 app.get(["/glasses", "/glasses.html"], require("./lib/glasses-launch"));
 app.get(["/", "/index.html"], require("./lib/glasses-shell")(PROJECT_DIR));

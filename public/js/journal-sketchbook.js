@@ -44,6 +44,8 @@
     tape: "▱"
   };
   const clone = (value) => JSON.parse(JSON.stringify(value, (key, item) => (key === "image" ? undefined : item)));
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   function fromStored(stroke) {
     return {
       color: stroke.color,
@@ -84,7 +86,7 @@
     zoom: ["zoom-in", "Zoom"],
     tape: ["rectangle-horizontal", "Tape"]
   };
-  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {} } = {}) {
+  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {}, pageTransfer = null } = {}) {
     const panelId = `journal-sketchbook-${++sequence}`;
     stage.classList.add("journal-notebook", "journal-sketchbook");
     let disposed = false;
@@ -196,6 +198,7 @@
       <button type="button" data-finger aria-pressed="false" ${readOnly ? "hidden" : ""}>Finger draw: off</button>
       <button type="button" data-export>Export drawing</button>
       <button type="button" data-import ${readOnly ? "hidden" : ""}>Import drawing</button>
+      <button type="button" data-send-pages ${readOnly || !pageTransfer ? "hidden" : ""}>Send pages</button>
       <span class="jsk-page-label" data-page-label></span><span class="jsk-spacer"></span><button type="button" data-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button></div>
       <div data-sketch class="journal-drawer-content" id="${panelId}" hidden>
         <div class="jsk-toolbox" role="group" aria-label="Drawing tools"></div><div class="jsk-context" data-context></div>
@@ -472,6 +475,7 @@
           [`Finger draw: ${finger ? "on" : "off"}`, () => q("[data-finger]").click(), !readOnly],
           ["Export drawing", () => q("[data-export]").click(), true],
           ["Import drawing", () => q("[data-import]").click(), !readOnly],
+          ["Send pages", () => q("[data-send-pages]").click(), !readOnly && !!pageTransfer],
           ["Hand", () => choose("hand"), !readOnly],
           ["Zoom", () => showZoom(), true],
           ["Sticky note", () => showText(true), !readOnly],
@@ -1391,6 +1395,126 @@
         status("Imported as new pages. Existing pages are preserved.");
       } catch (error) { status(error.message); }
     };
+    // ── Send pages to another journal ──
+    // Pick pages here, then Move or Copy them to the start or end of another
+    // journal (a notebook, a task journal or a day). The host gives the list of
+    // journals and does the write (`pageTransfer`). A move removes the pages
+    // here only after the other journal has them.
+    const sendLabel = (n) => `${n} ${n === 1 ? "page" : "pages"}`;
+    async function openSendPages() {
+      if (readOnly || !pageTransfer || input.isBusy()) return;
+      finishPending();
+      const dialog = document.createElement("dialog");
+      dialog.className = "jsk-send";
+      dialog.dataset.dccLayer = "above";
+      dialog.setAttribute("aria-labelledby", panelId + "-send-title");
+      dialog.innerHTML = `<form method="dialog" class="jsk-send-form">
+        <h2 id="${panelId}-send-title">Send pages</h2>
+        <fieldset class="jsk-send-pages"><legend>Pages <button type="button" data-send-all>Select all</button></legend><div data-send-grid class="jsk-send-grid"></div></fieldset>
+        <fieldset class="jsk-send-choice"><legend>Action</legend>
+          <label><input type="radio" name="mode" value="copy" checked> Copy</label>
+          <label><input type="radio" name="mode" value="move"> Move</label></fieldset>
+        <label class="jsk-send-target">To <select name="target" required><option value="">Loading journals…</option></select></label>
+        <label class="jsk-send-new" hidden>New notebook title <input name="title" maxlength="120" autocomplete="off"></label>
+        <fieldset class="jsk-send-choice"><legend>Put them at the</legend>
+          <label><input type="radio" name="position" value="start"> Start</label>
+          <label><input type="radio" name="position" value="end" checked> End</label></fieldset>
+        <p class="jsk-send-status" role="status" aria-live="polite"></p>
+        <div class="jsk-send-actions"><button type="button" data-send-cancel>Cancel</button><button type="submit" data-send-go>Send</button></div>
+      </form>`;
+      const form = dialog.querySelector("form"), grid = dialog.querySelector("[data-send-grid]");
+      const say = (text) => (dialog.querySelector(".jsk-send-status").textContent = text);
+      pages.forEach((page, n) => {
+        const label = document.createElement("label");
+        label.className = "jsk-send-page";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = String(n);
+        box.checked = n === index;
+        const thumb = document.createElement("canvas");
+        thumb.width = W / 5;
+        thumb.height = H / 5;
+        thumb.setAttribute("aria-hidden", "true");
+        const context = thumb.getContext("2d");
+        context.scale(0.2, 0.2);
+        paintPage(context, page, false);
+        label.append(box, thumb, document.createTextNode(`Page ${n + 1}`));
+        grid.append(label);
+      });
+      const boxes = () => [...grid.querySelectorAll("input")];
+      dialog.querySelector("[data-send-all]").onclick = () => {
+        const all = boxes().every((b) => b.checked);
+        boxes().forEach((b) => (b.checked = !all));
+      };
+      const select = form.elements.target;
+      const newTitle = dialog.querySelector(".jsk-send-new");
+      select.onchange = () => {
+        newTitle.hidden = select.value !== "__new";
+        form.elements.title.required = select.value === "__new";
+      };
+      dialog.querySelector("[data-send-cancel]").onclick = () => dialog.close();
+      dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
+      dialog.addEventListener("close", () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+      try {
+        const targets = await pageTransfer.targets();
+        const groups = new Map();
+        for (const t of targets) {
+          if (!groups.has(t.group)) groups.set(t.group, []);
+          groups.get(t.group).push(t);
+        }
+        select.innerHTML = '<option value="">Choose a journal</option>' +
+          (pageTransfer.createNotebook ? '<option value="__new">+ New notebook…</option>' : "") +
+          [...groups].map(([group, items]) => `<optgroup label="${escapeHtml(group)}">${items.map((t) => `<option value="${escapeHtml(t.slug)}">${escapeHtml(t.title)}</option>`).join("")}</optgroup>`).join("");
+      } catch (error) {
+        select.innerHTML = '<option value="">Journals unavailable</option>';
+        say(error.message);
+      }
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const chosen = boxes().filter((b) => b.checked).map((b) => Number(b.value));
+        if (!chosen.length) return say("Choose at least one page.");
+        if (!select.value) return say("Choose where the pages go.");
+        if (disposed || input.isBusy()) return say("Finish the current stroke first.");
+        const mode = form.elements.mode.value, position = form.elements.position.value;
+        const go = dialog.querySelector("[data-send-go]");
+        go.disabled = true;
+        say("Sending…");
+        try {
+          finishPending();
+          const sent = chosen.map((n) => cleanPage(pages[n]));
+          const markdown = JournalNotebook.pack("", sent.map((p) => p.strokes.map(toStored)), sent.map((p) => p.paper), sent.map((p) => clone(p.objects)), sent.map((p) => p.paperSettings));
+          let target = select.value, title = select.selectedOptions[0]?.textContent || "";
+          if (target === "__new") {
+            const made = await pageTransfer.createNotebook(form.elements.title.value.trim());
+            target = made.slug;
+            title = made.title;
+          }
+          await pageTransfer.send({ target, pages: markdown, position, mode, count: chosen.length });
+          if (disposed) return;
+          if (mode === "move") {
+            const drop = new Set(chosen);
+            const kept = pages.filter((_, n) => !drop.has(n));
+            const before = chosen.filter((n) => n < index).length;
+            pages = kept.length ? kept : [{ paper: activePage().paper, paperSettings: clone(activePage().paperSettings), strokes: [], objects: [] }];
+            // Undo history is per page index, and the indexes just changed.
+            undo.length = 0;
+            redo.length = 0;
+            selection = [];
+            // The page on screen stays on screen; if it moved, the next one shows.
+            onChange();
+            turn(index - before);
+          }
+          dialog.close();
+          status(`${mode === "move" ? "Moved" : "Copied"} ${sendLabel(chosen.length)} to ${title}.`);
+        } catch (error) {
+          go.disabled = false;
+          say(error.status === 409 ? `${title} changed on another device. Open it, let it sync, then try again.` : error.message);
+        }
+      };
+    }
+    q("[data-send-pages]").onclick = () => { openSendPages().catch((error) => status(error.message)); };
     stage.querySelectorAll("[data-select-action]").forEach(
       (button) =>
         (button.onclick = () =>

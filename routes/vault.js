@@ -7,7 +7,7 @@ const fsp = require("fs/promises");
 const crypto = require("crypto");
 const multer = require("multer");
 const matter = require("gray-matter");
-const InkStrokes = require("../public/js/ink/strokes.js");
+const JournalNotebook = require("../public/js/journal-notebook.js");
 
 // The shared vault parser (.mycelium/lib/parse.js) is the ONE source of truth
 // for the wikilink regex + tag color math (Track A owns it; B/C/D require it,
@@ -283,238 +283,45 @@ function journalIngestRecord({ source, transcript, highlights, lowConfidence, cl
   return { type, frontmatter, body, sourceId, sourceAnchor, transcript: cleanTranscript };
 }
 
-// ── Notebook page ingest (Mycelium Ink) ──
-// An iPad app writes handwritten pages here. A notebook is ONE node and each
-// page is a `## Page N` section, keyed by that number. Keying on the page number
-// rather than on content is what makes an edit REPLACE a page instead of
-// appending a second copy of it -- an edited page necessarily has a new ink
-// hash, so hash-keyed dedup alone would silently duplicate.
-//
-// Ink strokes are the source of truth; the rendered image is what keeps a page
-// readable if Apple's undocumented stroke format ever stops parsing, and is
-// what the DCC vault tab displays. Both ship, because a free Apple ID cannot use
-// iCloud and the vault is therefore the only backup of the ink.
-const NOTEBOOK_PAGE_SCHEMA_VERSION = 1;
-// Fraction of inked area Vision covered with no text box before the page is
-// marked partially unread. Mirrors INK_GAP_BAR in mycelium-ink's ocr-gate.swift;
-// keep the two in step.
-const NOTEBOOK_INK_GAP_BAR = 0.2;
+// ── Journals: one note format for every journal ──
+// Day journals, Library notebooks and task journals are all `type: journal`
+// notes. They share one body format (Markdown text, then the hidden drawing
+// block that JournalNotebook packs) and one editor. `journal_kind` tells them
+// apart. The vault schema keeps journals under journal/YYYY/, so a notebook or
+// task journal lives under the year it was created.
+const JOURNAL_KINDS = new Set(["day", "notebook", "task"]);
+const DAY_JOURNAL_RE = /^journal\/\d{4}\/\d{4}-\d{2}-\d{2}$/;
+const NOTEBOOK_JOURNAL_RE = /^journal\/\d{4}\/notebooks\/[a-z0-9][a-z0-9-]{2,95}$/;
+const TASK_JOURNAL_RE = /^journal\/\d{4}\/tasks\/[a-z0-9-]{8,96}$/;
+const BLOCK_ID_RE = /^[A-Za-z0-9-]{8,96}$/;
+// Old Mycelium Ink notebook ids (nb_…). Kept only so a converted notebook can
+// say where it came from, and conversion is never done twice.
+const INK_NOTEBOOK_ID_RE = /^nb_[a-z0-9]{12,96}$/i;
 
-// Ink is an OPEN stroke format (public/js/ink/strokes.js): plain JSON you can
-// read in a text editor in twenty years. The Apple-only version of this stored
-// PKDrawing blobs, which only Apple can read and only on Apple hardware -- the
-// wrong trade for a vault meant to outlive the app.
-const NOTEBOOK_INK_TYPES = new Map([
-  ["application/json", new Set(["json", "strokes"])],
-  ["text/json", new Set(["json", "strokes"])],
-]);
-const NOTEBOOK_IMAGE_TYPES = new Map([
-  ["image/jpeg", new Set(["jpg", "jpeg"])],
-  ["image/png", new Set(["png"])],
-]);
-const NOTEBOOK_OCR_STATUSES = new Set(["pending", "complete", "partial", "failed"]);
-const NOTEBOOK_OCR_SOURCES = new Set(["none", "client", "claude", "vision"]);
-const NOTEBOOK_INK_MAX_BYTES = 2 * 1024 * 1024;
-const NOTEBOOK_INK_MAX_POINTS = 500000;
-
-function notebookVaultSlug(notebookId) {
-  const id = String(notebookId || "").trim();
-  if (!/^nb_[a-z0-9]{12,96}$/i.test(id)) throw new Error("valid notebookId required");
-  return `notebooks/ink-${crypto.createHash("sha256").update(id).digest("hex").slice(0, 16)}`;
+function journalKindOf(slug, frontmatter) {
+  const fm = frontmatter || {};
+  if (JOURNAL_KINDS.has(fm.journal_kind)) return fm.journal_kind;
+  if (NOTEBOOK_JOURNAL_RE.test(slug)) return "notebook";
+  if (TASK_JOURNAL_RE.test(slug)) return "task";
+  return "day";
 }
-
-// Reject hostile or corrupt stroke JSON before it becomes the durable source.
-// The client parser is intentionally forgiving for recovery. The server is not.
-function validateNotebookInk(buffer) {
-  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error("ink strokes required");
-  if (buffer.length > NOTEBOOK_INK_MAX_BYTES) throw new Error("ink stroke file is too large");
-  let page;
-  try { page = JSON.parse(buffer.toString("utf8")); }
-  catch { throw new Error("ink must contain valid JSON"); }
-  if (!page || page.v !== 1 || !Number.isFinite(page.w) || !Number.isFinite(page.h)
-      || page.w < 1 || page.h < 1 || page.w > 10000 || page.h > 10000
-      || !Array.isArray(page.strokes)) {
-    throw new Error("ink must match the version 1 stroke format");
-  }
-  if (page.paper != null && (!page.paper || typeof page.paper !== "object"
-      || !InkStrokes.PAPERS.some(p => p.id === page.paper.type)
-      || !Object.prototype.hasOwnProperty.call(InkStrokes.TINTS, page.paper.tint)
-      || !Number.isFinite(page.paper.spacing) || page.paper.spacing < InkStrokes.PAPER_SPACING.min || page.paper.spacing > InkStrokes.PAPER_SPACING.max
-      || typeof page.paper.margin !== "boolean")) {
-    throw new Error("ink contains invalid paper settings");
-  }
-  let points = 0;
-  for (const stroke of page.strokes) {
-    if (!stroke || !Object.prototype.hasOwnProperty.call(InkStrokes.TOOLS, stroke.tool)
-        || !/^#[0-9a-f]{3,8}$/i.test(String(stroke.color || ""))
-        || !Number.isFinite(stroke.size) || stroke.size <= 0 || stroke.size > 200
-        || !Array.isArray(stroke.pts) || stroke.pts.length < 3 || stroke.pts.length % 3 !== 0) {
-      throw new Error("ink contains an invalid stroke");
-    }
-    if (stroke.style != null && (!stroke.style || stroke.style.v !== 2
-        || !Number.isFinite(stroke.style.angle) || stroke.style.angle < InkStrokes.NIB_ANGLE.min || stroke.style.angle > InkStrokes.NIB_ANGLE.max)) {
-      throw new Error("ink contains invalid nib settings");
-    }
-    points += stroke.pts.length / 3;
-    if (points > NOTEBOOK_INK_MAX_POINTS) throw new Error("ink contains too many points");
-    for (let i = 0; i < stroke.pts.length; i += 3) {
-      const x = stroke.pts[i]; const y = stroke.pts[i + 1]; const pressure = stroke.pts[i + 2];
-      if (![x, y, pressure].every(Number.isFinite)
-          || x < -page.w || x > page.w * 2 || y < -page.h || y > page.h * 2
-          || pressure < 0 || pressure > 1) {
-        throw new Error("ink contains an invalid point");
-      }
-    }
-  }
-  return page;
+function isJournalSlug(slug) {
+  return DAY_JOURNAL_RE.test(slug) || NOTEBOOK_JOURNAL_RE.test(slug) || TASK_JOURNAL_RE.test(slug);
 }
-
-function validNotebookImageBytes(buffer, mime) {
-  if (!Buffer.isBuffer(buffer)) return false;
-  if (mime === "image/png") return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"));
-  if (mime === "image/jpeg") return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
-  return false;
+function journalTitle(raw, fallback) {
+  const title = String(raw || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return title || fallback;
 }
-
-function escapeNotebookTranscript(text) {
-  // A transcript line that looks like our section delimiter must stay text.
-  // Otherwise OCR of a written "## Page 2" can corrupt later page upserts.
-  return String(text || "").replace(/^##(\s+)/gm, "\\##$1");
+// Where the old Ink sync kept a notebook's backup copy.
+function inkNotebookSlug(notebookId) {
+  return `notebooks/ink-${crypto.createHash("sha256").update(String(notebookId)).digest("hex").slice(0, 16)}`;
 }
-
-function sameNotebookProjection(a, b) {
-  return !!a && !!b
-    && a.ink === b.ink
-    && a.image === b.image
-    && a.ocr_status === b.ocr_status
-    && a.ocr_source === b.ocr_source
-    && a.transcript === b.transcript
-    && a.ocr_partial === b.ocr_partial;
+function notebookJournalSlug(year, title, rand = crypto.randomBytes(3).toString("hex")) {
+  return `journal/${year}/notebooks/${slugify(title).slice(0, 60)}-${rand}`;
 }
-
-// Split a body into its leading preamble and its `## ` sections, preserving
-// each section's text verbatim. Used to rewrite ONE page without disturbing
-// anything else in the note (a hand-written intro, a trailing `## Links`).
-function splitSections(body) {
-  const lines = String(body || "").split("\n");
-  const preamble = [];
-  const sections = [];
-  let cur = null;
-  for (const line of lines) {
-    const m = /^##\s+(.*\S)\s*$/.exec(line);
-    if (m) {
-      if (cur) sections.push(cur);
-      cur = { heading: m[1], lines: [] };
-    } else if (cur) {
-      cur.lines.push(line);
-    } else {
-      preamble.push(line);
-    }
-  }
-  if (cur) sections.push(cur);
-  return { preamble: preamble.join("\n"), sections };
-}
-
-function pageNumberOf(heading) {
-  const m = /^Page\s+(\d+)$/i.exec(String(heading || "").trim());
-  return m ? Number(m[1]) : null;
-}
-
-// Insert or replace one page section, keeping page sections in numeric order and
-// every non-page section (Links, notes) in its original relative order at the end.
-// Pure and total: exported for tests.
-function upsertPageSection(body, n, sectionText) {
-  const { preamble, sections } = splitSections(body);
-  const pages = [];
-  const others = [];
-  for (const sec of sections) {
-    const num = pageNumberOf(sec.heading);
-    if (num == null) others.push(sec);
-    else if (num !== n) pages.push({ num, text: `## ${sec.heading}\n${sec.lines.join("\n")}`.replace(/\s+$/, "") });
-  }
-  pages.push({ num: n, text: sectionText.replace(/\s+$/, "") });
-  pages.sort((a, b) => a.num - b.num);
-  const otherText = others.map((sec) => `## ${sec.heading}\n${sec.lines.join("\n")}`.replace(/\s+$/, ""));
-  const head = preamble.replace(/\s+$/, "");
-  return [head, ...pages.map((p) => p.text), ...otherText].filter((part) => part !== "").join("\n\n") + "\n";
-}
-
-// Same upsert rule for the frontmatter page index.
-function upsertPageEntry(pages, entry) {
-  const list = Array.isArray(pages) ? pages.filter((p) => p && Number(p.page) !== Number(entry.page)) : [];
-  list.push(entry);
-  list.sort((a, b) => Number(a.page) - Number(b.page));
-  return list;
-}
-
-// The page -> markdown projection. ONE function, called by the endpoint and by
-// its tests, so a surface can never render from a narrower private variant.
-function notebookPageRecord({ pageNumber, transcript, confidence, ink, image, ocrSource, ocrStatus, inkGap }) {
-  const n = Number(pageNumber);
-  if (!Number.isInteger(n) || n < 1 || n > 10000) throw new Error("pageNumber must be an integer from 1 to 10000");
-  if (!ink || !/^[a-f0-9]{64}$/i.test(ink.hash || "")) throw new Error("valid ink blob required");
-  if (!image || !/^[a-f0-9]{64}$/i.test(image.hash || "")) throw new Error("valid page image required");
-
-  // A page carrying only a diagram has no words on it. That is a real page, not
-  // a failed upload, so an empty transcript is allowed here (unlike the journal
-  // pilot, where the transcript IS the payload).
-  const text = String(transcript == null ? "" : transcript).trim();
-  if (text.length > 200000) throw new Error("transcript is too large");
-
-  let status = String(ocrStatus || (text ? "complete" : "pending")).trim().toLowerCase();
-  let source = String(ocrSource || (status === "pending" ? "none" : "client")).trim().toLowerCase();
-  if (!NOTEBOOK_OCR_STATUSES.has(status)) throw new Error("ocrStatus must be pending, complete, partial, or failed");
-  if (!NOTEBOOK_OCR_SOURCES.has(source)) throw new Error("ocrSource must be none, client, claude, or vision");
-  if ((status === "pending" || status === "failed") && text) throw new Error(`${status} OCR cannot include a transcript`);
-  if (status === "complete" && !text) throw new Error("complete OCR requires a transcript");
-  if (status === "pending" && source !== "none") throw new Error("pending OCR source must be none");
-  if ((status === "complete" || status === "partial") && source === "none") throw new Error(`${status} OCR requires a source`);
-
-  let score = null;
-  if (confidence != null && String(confidence).trim() !== "") {
-    score = Number(confidence);
-    if (!Number.isFinite(score) || score < 0 || score > 1) throw new Error("confidence must be between 0 and 1");
-  }
-  let gap = null;
-  if (inkGap != null && String(inkGap).trim() !== "") {
-    gap = Number(inkGap);
-    if (!Number.isFinite(gap) || gap < 0 || gap > 1) throw new Error("inkGap must be between 0 and 1");
-  }
-
-  const inkId = `media:sha256:${ink.hash.toLowerCase()}`;
-  const imageId = `media:sha256:${image.hash.toLowerCase()}`;
-  const inkShort = ink.hash.slice(0, 12).toLowerCase();
-  const imageShort = image.hash.slice(0, 12).toLowerCase();
-  const meta = [`ink: ${inkId}`, `ocr: ${source}`];
-  if (score != null) meta.push(`confidence: ${score}`);
-  if (gap != null) meta.push(`ink-gap: ${gap}`);
-  meta.push(`schema: ${NOTEBOOK_PAGE_SCHEMA_VERSION}`);
-
-  // Vision's worst failure is silent omission: an unreadable line yields no
-  // observation at all, so the transcript reads clean while missing content.
-  // A high ink gap means pixels were inked that no recognized text covers, so
-  // say so in the page itself rather than letting it pass as complete.
-  const partial = status === "partial" || (gap != null && gap > NOTEBOOK_INK_GAP_BAR);
-  if (partial) status = "partial";
-  const parts = [`## Page ${n}`, `![Page ${n}](${imageId})`, `<!-- ${meta.join("; ")} -->`];
-  if (partial) parts.push("> Some ink on this page was not recognized. The image above is authoritative.");
-  else if (status === "pending") parts.push("_Transcription pending. The image above is authoritative._");
-  else if (status === "failed") parts.push("> Transcription failed. The image above is authoritative.");
-  if (text) parts.push(escapeNotebookTranscript(text));
-  else if (partial) parts.push("_No recognized text on this page._");
-  const sectionText = parts.join("\n\n");
-
-  // Key is `page`, not `n`: bare `n` is a boolean-ish token in YAML 1.1, so
-  // emitters quote it and stricter parsers can read it as `false`. Not a trap to
-  // leave in a vault meant to be read by many tools for a long time.
-  const entry = { page: n, ink: inkShort, image: imageShort, updated: new Date().toISOString().slice(0, 10) };
-  entry.ocr_status = status;
-  entry.ocr_source = source;
-  entry.transcript = crypto.createHash("sha256").update(text).digest("hex").slice(0, 12);
-  if (score != null) entry.confidence = score;
-  if (partial) entry.ocr_partial = true;
-
-  return { n, sectionText, entry, inkId, imageId, transcript: text, partial, ocrStatus: status };
+function taskJournalSlug(year, blockId) {
+  if (!BLOCK_ID_RE.test(String(blockId || ""))) throw new Error("valid blockId required");
+  return `journal/${year}/tasks/${String(blockId).toLowerCase()}`;
 }
 
 // ── Media serving v2 (B3): resolution + render helpers ──
@@ -739,7 +546,6 @@ function mount(app, ctx) {
   const { VAULT_REPO_URL } = ctx;
   const journalIngestQueues = new Map();
   const mediaWriteQueues = new Map();
-  const notebookQueues = new Map();
 
   async function withQueuedLock(queue, key, fn) {
     const previous = queue.get(key) || Promise.resolve();
@@ -756,8 +562,6 @@ function mount(app, ctx) {
 
   const withJournalIngestLock = (key, fn) => withQueuedLock(journalIngestQueues, key, fn);
   const withMediaWriteLock = (hash, fn) => withQueuedLock(mediaWriteQueues, hash, fn);
-  // One notebook node is rewritten per page sync, so serialize by notebook.
-  const withNotebookLock = (slug, fn) => withQueuedLock(notebookQueues, slug, fn);
 
   // multer: in-memory, 12 MB request cap (the gate-v2 hard error fires above 10
   // MB inside the handler; multer rejects >12 MB before we ever buffer it).
@@ -1817,165 +1621,176 @@ app.post("/api/vault/attach", (req, res) => {
   });
 });
 
-  // Mycelium Ink (iPad) syncs one handwritten page. Sibling of
-  // journal-image-ingest, with three deliberate differences:
-  //
-  //  1. TWO blobs per page. Strokes are the editable source of truth, in an open
-  //     JSON format; the rendered image is what any tool can display forever and
-  //     what server-side OCR reads. The device is the primary store, so the
-  //     vault is the only backup the ink has.
-  //  2. Keyed by PAGE NUMBER, not by content hash. An edited page has new bytes,
-  //     so hash-keyed dedup alone would append a second copy of the same page.
-  //  3. An empty transcript is valid. A page holding only a diagram has no words
-  //     on it and is still a real page.
-  // Deleting a Library notebook removes its vault copy too. The slug is derived
-  // here from the notebook id, exactly as ingest derives it, so a client can only
-  // ever delete a notebook node, never an arbitrary vault path. Already gone is
-  // success: the device may never have synced a written page.
-  app.delete("/api/vault/notebook/:notebookId", (req, res) => {
+  // ── Journal notes (admin: the vault is Drake's personal vault) ──
+  // Every route here works on `type: journal` notes only, so a client can never
+  // reach an arbitrary vault path through it.
+  const journalAdmin = (req, res) => {
     if (typeof ctx.isAdminSession !== "function" || !ctx.isAdminSession(req)) {
-      return res.status(403).json({ error: "Personal vault access required" });
+      res.status(403).json({ error: "Personal vault access required" });
+      return false;
     }
-    if (!vaultReady(res)) return;
-    let slug;
+    return vaultReady(res);
+  };
+  const today = () => (ctx.getTodayStr ? ctx.getTodayStr() : new Date().toISOString().slice(0, 10));
+  function findJournal(match) {
+    for (const item of ctx.vault.list({ type: "journal" })) if (match(item)) return ctx.vault.get(item.slug);
+    return null;
+  }
+
+  // Create a Library notebook, or find-or-create the journal of one task.
+  //   { kind: "notebook", title, body?, migratedFrom? }  -> always a new notebook,
+  //       except that `migratedFrom` (an old Ink notebook id) is converted once.
+  //   { kind: "task", blockId, title }                   -> idempotent per task.
+  app.post("/api/vault/journal", async (req, res) => {
+    if (!journalAdmin(req, res)) return;
+    const b = req.body || {};
+    const date = today();
+    const year = date.slice(0, 4);
     try {
-      slug = notebookVaultSlug(req.params.notebookId);
+      if (b.kind === "notebook") {
+        const title = journalTitle(b.title, "Untitled notebook");
+        let migratedFrom = null, inkSlug = null;
+        if (b.migratedFrom !== undefined) {
+          if (!INK_NOTEBOOK_ID_RE.test(String(b.migratedFrom))) throw new Error("valid migratedFrom required");
+          migratedFrom = String(b.migratedFrom);
+          inkSlug = inkNotebookSlug(migratedFrom);
+          const existing = findJournal((item) =>
+            item.frontmatter.migrated_from === migratedFrom || item.frontmatter.migrated_from_vault === inkSlug);
+          if (existing) return res.json({ slug: existing.slug, node: existing, created: false });
+        }
+        const body = typeof b.body === "string" ? b.body : "";
+        if (body) JournalNotebook.unpack(body); // reject a malformed drawing block
+        const fm = { type: "journal", journal_kind: "notebook", title, created: date };
+        if (migratedFrom) fm.migrated_from = migratedFrom;
+        // A notebook made offline already has its slug (the device made it).
+        let slug;
+        if (b.slug !== undefined) {
+          slug = ctx.vault.normalizeSlug(String(b.slug));
+          if (!NOTEBOOK_JOURNAL_RE.test(slug)) throw new Error("slug must be a notebook journal");
+          if (ctx.vault.has(slug)) {
+            const existing = ctx.vault.get(slug);
+            return res.json({ slug, node: existing, created: false });
+          }
+        } else {
+          slug = notebookJournalSlug(year, title);
+          while (ctx.vault.has(slug)) slug = notebookJournalSlug(year, title);
+        }
+        const node = await writeNode(slug, fm, body, { message: `notebook ${slug}`, expectAbsent: true });
+        // The old vault backup copy says where it went, so the vault-only
+        // conversion below skips it.
+        if (inkSlug && ctx.vault.has(inkSlug)) {
+          await ctx.vault.mutate(inkSlug, (current) => current && ({ frontmatter: { ...current.frontmatter, migrated_to: slug }, body: current.body })).catch(() => {});
+          if (ctx.syncMgr) ctx.syncMgr.notifyChange({ slug: inkSlug, message: `converted ${inkSlug}` });
+        }
+        return res.status(201).json({ slug, node, created: true });
+      }
+      if (b.kind === "task") {
+        const blockId = String(b.blockId || "");
+        const slug = taskJournalSlug(year, blockId);
+        const existing = findJournal((item) => item.frontmatter.task_block === blockId.toLowerCase());
+        if (existing) return res.json({ slug: existing.slug, node: existing, created: false });
+        // `peek` looks only: opening a task must not create an empty journal.
+        if (b.peek === true) return res.json({ slug: null, node: null, created: false });
+        const body = typeof b.body === "string" ? b.body : "";
+        if (body) JournalNotebook.unpack(body);
+        const fm = { type: "journal", journal_kind: "task", title: journalTitle(b.title, "Task journal"), task_block: blockId.toLowerCase(), created: date };
+        try {
+          const node = await writeNode(slug, fm, body, { message: `task journal ${slug}`, expectAbsent: true });
+          return res.status(201).json({ slug, node, created: true });
+        } catch (e) {
+          if (e.code === "STALE_WRITE" && ctx.vault.has(slug)) return res.json({ slug, node: ctx.vault.get(slug), created: false });
+          throw e;
+        }
+      }
+      return res.status(400).json({ error: "kind must be notebook or task" });
     } catch (e) {
       return res.status(400).json({ error: e.message });
     }
-    return withNotebookLock(slug, async () => {
-      try {
-        const removed = await ctx.vault.delete(slug);
-        if (removed && ctx.syncMgr) ctx.syncMgr.notifyChange({ slug, message: `delete ${slug}` });
-        res.json({ ok: true, removed: !!removed, slug });
-      } catch (e) {
-        res.status(500).json({ error: e.message });
-      }
-    });
   });
 
-  app.post("/api/vault/notebook-page-ingest", (req, res) => {
-    // This is Drake's personal vault, not a multi-tenant DCC data surface.
-    // Fail closed when the host does not supply the admin-session predicate.
-    if (typeof ctx.isAdminSession !== "function" || !ctx.isAdminSession(req)) {
-      return res.status(403).json({ error: "Personal vault access required" });
-    }
-    if (!vaultReady(res)) return;
-    const fields = upload.fields([{ name: "ink", maxCount: 1 }, { name: "image", maxCount: 1 }]);
-    fields(req, res, async (err) => {
-      if (err) {
-        if (err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "big media goes through mycelium-media ingest" });
-        return res.status(400).json({ error: err.message });
-      }
-      const inkFile = req.files && req.files.ink && req.files.ink[0];
-      const imageFile = req.files && req.files.image && req.files.image[0];
-      if (!inkFile) return res.status(400).json({ error: "ink strokes required" });
-      if (!imageFile) return res.status(400).json({ error: "page image required" });
-
-      const typeOk = (file, table) => {
-        const mime = String(file.mimetype || "").toLowerCase();
-        const allowed = table.get(mime);
-        return !!allowed && allowed.has(ext(file.originalname, ""));
-      };
-      if (!typeOk(inkFile, NOTEBOOK_INK_TYPES)) return res.status(400).json({ error: "ink must be a .json stroke file" });
-      if (!typeOk(imageFile, NOTEBOOK_IMAGE_TYPES)) return res.status(400).json({ error: "page image must be a JPEG or PNG with a matching extension" });
-      if (!validNotebookImageBytes(imageFile.buffer, String(imageFile.mimetype || "").toLowerCase())) {
-        return res.status(400).json({ error: "page image bytes do not match its declared type" });
-      }
-
-      const b = req.body || {};
-      const title = String(b.notebookTitle || b.notebook || "").trim().replace(/\s+/g, " ").slice(0, 200);
-      if (!title) return res.status(400).json({ error: "notebookTitle required" });
-      let slug;
-      try {
-        slug = notebookVaultSlug(b.notebookId);
-        validateNotebookInk(inkFile.buffer);
-      } catch (e) {
-        return res.status(400).json({ error: e.message });
-      }
-      // Notebooks are never a sensitive dir. Refuse rather than silently
-      // writing plaintext ink somewhere that is supposed to be encrypted.
-      if (isSensitiveSlug(slug)) return res.status(400).json({ error: "notebooks cannot be written to a sensitive path" });
-
-      let record;
-      try {
-        record = notebookPageRecord({
-          pageNumber: b.pageNumber,
-          transcript: b.transcript,
-          confidence: b.confidence,
-          ocrSource: b.ocrSource,
-          ocrStatus: b.ocrStatus,
-          inkGap: b.inkGap,
-          ink: { hash: crypto.createHash("sha256").update(inkFile.buffer).digest("hex") },
-          image: { hash: crypto.createHash("sha256").update(imageFile.buffer).digest("hex") },
-        });
-      } catch (e) {
-        return res.status(400).json({ error: e.message });
-      }
-
-      return withNotebookLock(slug, async () => {
-        // Idempotency covers both ink and its derived OCR projection. OCR may
-        // arrive later for identical ink, and must replace the pending section.
-        const existing = ctx.vault.get(slug);
-        if (existing) {
-          const prior = (existing.frontmatter && Array.isArray(existing.frontmatter.pages) ? existing.frontmatter.pages : [])
-            .find((pg) => pg && Number(pg.page) === record.n);
-          if (sameNotebookProjection(prior, record.entry)) {
-            return res.status(200).json({ slug, page: record.n, created: false, deduplicated: true });
-          }
-        }
-
-        let ink = null;
-        let image = null;
+  // Add pages to another journal, at its start or its end. The pages arrive as
+  // a drawing-only body (JournalNotebook.selectPages). The write is one locked
+  // read-modify-write, so two devices sending pages at once both land.
+  // `expectedHash` is optional: when given, the target must still be at that
+  // version (the sender had it open with unsaved edits).
+  app.post("/api/vault/journal-pages", async (req, res) => {
+    if (!journalAdmin(req, res)) return;
+    const b = req.body || {};
+    const slug = ctx.vault.normalizeSlug(b.target || "");
+    if (!isJournalSlug(slug)) return res.status(400).json({ error: "target must be a journal" });
+    if (isSensitiveSlug(slug)) return res.status(400).json({ error: "target must not be sensitive" });
+    if (typeof b.pages !== "string" || b.pages.length > 5 * 1024 * 1024) return res.status(400).json({ error: "pages required" });
+    const position = b.position === "start" ? "start" : b.position === "end" ? "end" : null;
+    if (!position) return res.status(400).json({ error: "position must be start or end" });
+    let count;
+    try { count = JournalNotebook.unpack(b.pages).pages.length; }
+    catch (e) { return res.status(400).json({ error: e.message }); }
+    try {
+      let missing = false, stale = false, failure = null;
+      // Returning null from the updater aborts the write (mutate throws); the
+      // flags say why, and are checked before the error.
+      await ctx.vault.mutate(slug, (current) => {
+        if (!current) { missing = true; return null; }
+        if (current.frontmatter?.type !== "journal") { failure = "target must be a journal"; return null; }
+        if (b.expectedHash && current.hash !== b.expectedHash) { stale = true; return null; }
         try {
-          ink = await ingestMedia(inkFile.buffer, inkFile.originalname || `page-${record.n}.json`, inkFile.mimetype, { sensitive: false, deferNotify: true });
-          image = await ingestMedia(imageFile.buffer, imageFile.originalname || `page-${record.n}.jpg`, imageFile.mimetype, {
-            sensitive: false, deferNotify: true, textSidecar: record.transcript || undefined,
-          });
+          return { frontmatter: current.frontmatter, body: JournalNotebook.insertPages(current.body || "", b.pages, position) };
+        } catch (e) { failure = e.message; return null; }
+      }).catch((e) => { if (!missing && !stale && !failure) throw e; });
+      if (missing) return res.status(404).json({ error: "target journal not found" });
+      if (stale) return res.status(409).json({ error: "conflict", currentHash: ctx.vault.get(slug)?.hash });
+      if (failure) return res.status(400).json({ error: failure });
+      if (ctx.syncMgr) ctx.syncMgr.notifyChange({ slug, message: `journal pages ${slug}` });
+      return res.json({ slug, node: ctx.vault.get(slug), added: count });
+    } catch (e) {
+      return res.status(500).json({ error: e.message });
+    }
+  });
 
-          const today = ctx.getTodayStr ? ctx.getTodayStr() : new Date().toISOString().slice(0, 10);
-          let created = false;
-          await ctx.vault.mutate(slug, (current) => {
-            created = !current;
-            const prevFm = (current && current.frontmatter) || {};
-            const frontmatter = Object.assign({}, prevFm, {
-              type: "notebook",
-              title,
-              date: prevFm.date || today,
-              updated: today,
-              pages: upsertPageEntry(prevFm.pages, record.entry),
-            });
-            if (!frontmatter.summary) frontmatter.summary = `Handwritten notebook: ${title}.`;
-            const base = current && String(current.body || "").trim()
-              ? current.body
-              : `# ${title}\n\n<!-- generated: page sections are written from handwriting OCR and are rewritten on every sync. Hand edits will be lost. -->\n`;
-            return { frontmatter, body: upsertPageSection(base, record.n, record.sectionText) };
-          });
-
-          // Only now are the blobs permanent: a failed vault write rolls them back.
-          ink.commit();
-          image.commit();
-          if (ctx.syncMgr) ctx.syncMgr.notifyChange({ slug, message: `notebook page ${slug.slice(-16)} p${record.n}` });
-
-          return res.status(created ? 201 : 200).json({
-            slug,
-            page: record.n,
-            created,
-            deduplicated: false,
-            partial: record.partial,
-            ocrStatus: record.ocrStatus,
-            ink: record.inkId,
-            image: record.imageId,
-          });
-        } catch (e) {
-          if (ink && ink.rollback) await ink.rollback();
-          if (image && image.rollback) await image.rollback();
-          if (e && e.code === "TOO_BIG") return res.status(413).json({ error: e.message });
-          console.error("[vault] notebook page ingest failed:", e.message);
-          return res.status(500).json({ error: "notebook page ingest failed" });
+  // Convert old Mycelium Ink notebooks that exist only in the vault (their
+  // device copy is gone). Each `notebooks/ink-*` note keeps a list of pages
+  // whose strokes are media blobs. A notebook already converted (from a device
+  // or an earlier run) is skipped. The old notes are left in place.
+  // `dryRun: true` reports what would be converted and writes nothing.
+  app.post("/api/vault/journal-ink-convert", async (req, res) => {
+    if (!journalAdmin(req, res)) return;
+    const dryRun = req.body?.dryRun === true;
+    const InkStrokes = require("../public/js/ink/strokes.js");
+    const converted = [], skipped = [], failed = [];
+    const done = new Set(ctx.vault.list({ type: "journal" }).map((n) => n.frontmatter.migrated_from_vault).filter(Boolean));
+    for (const item of ctx.vault.list({ type: "notebook" })) {
+      if (!/^notebooks\/ink-[a-f0-9]{16}$/.test(item.slug)) continue;
+      const old = ctx.vault.get(item.slug);
+      const fm = old.frontmatter || {};
+      if (fm.migrated_to || done.has(item.slug)) { skipped.push({ slug: item.slug, reason: "already converted" }); continue; }
+      try {
+        const entries = (Array.isArray(fm.pages) ? fm.pages : []).filter((p) => p && /^[a-f0-9]{12}$/.test(String(p.ink || ""))).sort((a, b) => a.page - b.page);
+        const inkPages = [];
+        for (const entry of entries) {
+          const found = await findManifest(entry.ink);
+          const m = found?.manifest || {};
+          const rel = typeof m.inline === "string" ? m.inline : typeof m.lfs === "string" ? m.lfs : null;
+          if (!rel) throw new Error(`page ${entry.page} strokes are not in the vault`);
+          const abs = path.resolve(ctx.vault.vaultDir, rel);
+          if (!abs.startsWith(path.resolve(ctx.vault.vaultDir) + path.sep)) throw new Error("bad blob path");
+          inkPages.push(JSON.parse(await fsp.readFile(abs, "utf8")));
         }
-      });
-    });
+        const title = journalTitle(fm.title, "Converted notebook");
+        if (dryRun) { converted.push({ from: item.slug, title, pages: inkPages.length }); continue; }
+        const body = JournalNotebook.packInk("", inkPages, InkStrokes.normalizePaper);
+        const year = today().slice(0, 4);
+        let slug = notebookJournalSlug(year, title);
+        while (ctx.vault.has(slug)) slug = notebookJournalSlug(year, title);
+        const nfm = { type: "journal", journal_kind: "notebook", title, created: String(fm.date || today()).slice(0, 10), migrated_from_vault: item.slug };
+        await writeNode(slug, nfm, body, { message: `convert ${item.slug}`, expectAbsent: true });
+        await ctx.vault.mutate(item.slug, (current) => current && ({ frontmatter: { ...current.frontmatter, migrated_to: slug }, body: current.body })).catch(() => {});
+        if (ctx.syncMgr) ctx.syncMgr.notifyChange({ slug: item.slug, message: `converted ${item.slug}` });
+        converted.push({ from: item.slug, to: slug, title, pages: inkPages.length });
+      } catch (e) {
+        failed.push({ slug: item.slug, error: e.message });
+      }
+    }
+    return res.json({ dryRun, converted, skipped, failed });
   });
 
 // ── Media serving v2 ──
@@ -2236,16 +2051,12 @@ module.exports.mediaPlacement = mediaPlacement;
 module.exports.journalIngestRecord = journalIngestRecord;
 module.exports.normalizeTextList = normalizeTextList;
 module.exports.validCaptureDate = validCaptureDate;
-// Notebook page ingest pure helpers (vault-notebook-page.test.js).
-module.exports.notebookPageRecord = notebookPageRecord;
-module.exports.upsertPageSection = upsertPageSection;
-module.exports.upsertPageEntry = upsertPageEntry;
-module.exports.splitSections = splitSections;
-module.exports.notebookVaultSlug = notebookVaultSlug;
-module.exports.validateNotebookInk = validateNotebookInk;
-module.exports.validNotebookImageBytes = validNotebookImageBytes;
-module.exports.sameNotebookProjection = sameNotebookProjection;
-module.exports.escapeNotebookTranscript = escapeNotebookTranscript;
+// Journal note helpers (journal-notes.test.js).
+module.exports.journalKindOf = journalKindOf;
+module.exports.isJournalSlug = isJournalSlug;
+module.exports.notebookJournalSlug = notebookJournalSlug;
+module.exports.taskJournalSlug = taskJournalSlug;
+module.exports.inkNotebookSlug = inkNotebookSlug;
 // B3 media-serving pure helpers (vault-b3.test.js).
 module.exports.mediaKind = mediaKind;
 module.exports.mediaCandidates = mediaCandidates;

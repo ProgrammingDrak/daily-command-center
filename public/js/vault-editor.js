@@ -243,10 +243,19 @@
     if (write) write.onclick = () => { write.classList.add("active"); q("#ed-preview").classList.remove("active"); body.hidden = false; prev.hidden = true; };
     const cover = q("#ed-day-cover");
     const state = st;
-    const entry = cover ? DCC.CompletionMemories.mountJournalEntry(cover, prev, body.value, {
-      onAttachment: uploadAttachment, onNotebookImage: uploadNotebookImage, notebook: true,
+    // The same journal as the Library and task journals (JournalSurface).
+    const entry = cover ? window.JournalSurface.mount({
+      cover, text: prev, format: q("#ed-format-tools"), body: body.value,
+      label: "Journal entry", placeholder: "Write your journal entry…",
+      onAttachment: uploadAttachment, upload: uploadNotebookImage,
       // Minimizing the full-screen sketchbook writes the note and keeps the editor open.
-      onSketchMinimize: () => { save({ stay: true }); }
+      onSketchMinimize: () => { save({ stay: true }); },
+      // Pages can be sent once the note exists. A move saves this note right
+      // after, so the moved pages do not stay here too.
+      pageTransfer: state.slug ? window.JournalSurface.vaultPages({
+        source: () => state.slug,
+        afterSend: (_result, { mode }) => { if (mode === "move") setTimeout(() => save({ stay: true }), 0); },
+      }) : null,
     }) : null;
     if (entry) {
       state.clearDayStory = entry.destroy;
@@ -275,7 +284,6 @@
 
     if (cover) {
       state.insertJournalMarkdown = markdown => entry.insert(markdown);
-      entry.mountFormatting(q("#ed-format-tools"));
       loadPhotos();
       q("#ed-date").addEventListener("change", loadPhotos);
     }
