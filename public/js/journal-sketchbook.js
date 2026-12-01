@@ -327,6 +327,25 @@
       document.documentElement.style.overflow = full.rootOverflow;
       document.body.style.overflow = full.bodyOverflow;
     }
+    // Optional: hide the device status bar while the sketchbook is full screen
+    // (Fullscreen API). iPadOS does not let Home Screen apps hide it any other
+    // way, so this is a per-device switch in the ⋯ menu. If the browser says no,
+    // the sketchbook simply stays as it is.
+    const HIDE_BAR_KEY = "dcc-sketch-hide-status-bar";
+    const canHideBar = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    const hideBarOn = () => { try { return localStorage.getItem(HIDE_BAR_KEY) === "1"; } catch { return false; } };
+    function hideStatusBar() {
+      if (!hideBarOn() || !canHideBar() || document.fullscreenElement || document.webkitFullscreenElement) return;
+      const root = document.documentElement;
+      const request = root.requestFullscreen?.({ navigationUI: "hide" }) ?? root.webkitRequestFullscreen?.();
+      Promise.resolve(request).then(() => { if (full) full.ownsFullscreen = true; }).catch(() => {});
+    }
+    function showStatusBar(session) {
+      if (!session?.ownsFullscreen) return;
+      session.ownsFullscreen = false;
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+      else if (document.webkitFullscreenElement) document.webkitExitFullscreen?.();
+    }
     function enterFullscreen() {
       if (full || disposed) return;
       if (!window.DCC?.overlay) { setOpen(true); return; }
@@ -360,6 +379,7 @@
       document.body.style.overflow = "hidden";
       history.pushState(Object.assign({}, history.state, { jskSketch: token }), "");
       setOpen(true);
+      hideStatusBar();
       // Full screen is for writing: start with the pen, like a notes app.
       if (!readOnly && tool === "hand") choose("pen");
       syncBar();
@@ -383,6 +403,7 @@
       }
       restoreInline();
       full = null;
+      showStatusBar(session);
       session.handle.close("minimize");
       // Drop the history entry this open pushed, unless Back already did.
       if (reason !== "back" && history.state?.jskSketch === session.token) history.back();
@@ -477,6 +498,12 @@
           ["Export drawing", () => q("[data-export]").click(), true],
           ["Import drawing", () => q("[data-import]").click(), !readOnly],
           ["Send pages", () => q("[data-send-pages]").click(), !readOnly && !!pageTransfer],
+          [hideBarOn() ? "Show status bar" : "Hide status bar", () => {
+            const next = !hideBarOn();
+            try { localStorage.setItem(HIDE_BAR_KEY, next ? "1" : "0"); } catch { /* per-device only */ }
+            if (next) hideStatusBar(); else showStatusBar(full);
+            status(next ? "Status bar hidden while full screen, where this device allows it." : "Status bar shown.");
+          }, canHideBar()],
           ["Hand", () => choose("hand"), !readOnly],
           ["Zoom", () => showZoom(), true],
           ["Sticky note", () => showText(true), !readOnly],
