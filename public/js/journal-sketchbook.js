@@ -174,9 +174,6 @@
     const fsTools = ["pen", "pencil", "highlighter", "eraser", "lasso", "shape", "text", "image", "elements"];
     const fsGlyph = { ...glyphs, pen: "✒" };
     const fsBar = `<div class="jsk-fsbar" role="toolbar" aria-label="Sketchbook tools">
-      <div class="jsk-fs-group jsk-fs-pages">
-        <button type="button" data-fs-prev aria-label="Previous page">‹</button><span class="jsk-fs-page" data-fs-page></span><button type="button" data-fs-next aria-label="Next page">›</button><button type="button" class="jsk-fs-add" data-fs-add aria-label="Add page" title="Add a page (or pull past the bottom)" ${readOnly ? "hidden" : ""}>+ Page</button>
-      </div>
       <div class="jsk-fs-group jsk-fs-tools" ${readOnly ? "hidden" : ""}>
         ${fsTools.map(key => `<button type="button" data-fs-tool="${key}" aria-pressed="false" aria-label="${toolInfo[key][1]}" title="${toolInfo[key][1]}">${fsGlyph[key] || "◇"}</button>`).join("")}
         <span class="jsk-fs-group" data-fs-ink><span class="jsk-fs-sep" aria-hidden="true"></span>
@@ -190,6 +187,9 @@
       </div>
     </div>
     <div class="jsk-pull" data-pull hidden aria-hidden="true"></div>
+    <div class="jsk-fs-pill" role="group" aria-label="Pages">
+      <button type="button" data-fs-prev aria-label="Previous page">‹</button><button type="button" class="jsk-fs-page" data-fs-page data-fs-grid aria-haspopup="dialog"></button><button type="button" data-fs-next aria-label="Next page">›</button><span class="jsk-fs-sep" aria-hidden="true" ${readOnly ? "hidden" : ""}></span><button type="button" class="jsk-fs-add" data-fs-add aria-label="Add page" title="Add a page (or pull past the bottom)" ${readOnly ? "hidden" : ""}>+ Page</button>
+    </div>
     <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
     stage.innerHTML = fsBar + `<div class="jsk-menu" role="group" aria-label="Sketchbook menu">
       <button type="button" class="jsk-collapse" data-collapse data-notebook-toggle aria-expanded="false" aria-controls="${panelId}">Sketchbook <span data-chevron aria-hidden="true">›</span></button>
@@ -209,6 +209,7 @@
           <button type="button" data-neighbor="-1" class="jsk-peek jsk-peek-prev" aria-label="Previous drawing page"><canvas width="1000" height="1200" aria-hidden="true"></canvas></button>
           <div class="jsk-paper journal-paper journal-current-paper" data-hand="true"><canvas data-canvas data-drawing width="1000" height="1200" ${readOnly ? 'role="img"' : 'tabindex="0"'} aria-label="Hand drawing page"></canvas><span class="jsk-canvas-text" data-canvas-hint>Swipe to turn pages</span></div>
           <button type="button" data-neighbor="1" class="jsk-peek jsk-peek-next" aria-label="Next drawing page"><canvas width="1000" height="1200" aria-hidden="true"></canvas></button>
+          <button type="button" class="jsk-new-sheet" data-new-sheet hidden><span aria-hidden="true">+</span>New page<small>Tap, or pull up past the bottom</small></button>
         </div>
         <div class="jsk-pages journal-page-turn"><button type="button" class="jsk-previous" data-previous aria-label="Previous drawing page">←</button><span data-dots class="jsk-pages journal-page-dots" role="group" aria-label="Drawing pages"></span><span data-page-status class="jsk-page-label" role="status" aria-live="polite"></span><button type="button" class="jsk-next" data-next aria-label="Next drawing page">→</button><button type="button" data-add-page data-add ${readOnly ? "hidden" : ""}>+ Page</button></div>
       </div>
@@ -443,6 +444,8 @@
         button.setAttribute("aria-pressed", String(Math.abs(width - sizes[n]) < 0.01));
       });
       q("[data-fs-page]").textContent = `${index + 1} / ${pages.length}`;
+      q("[data-fs-page]").setAttribute("aria-label", `Page ${index + 1} of ${pages.length}. Show all pages`);
+      q("[data-new-sheet]").hidden = readOnly || !full || index !== pages.length - 1 || pages.length >= JournalNotebook.MAX_PAGES;
       q("[data-fs-prev]").disabled = index === 0;
       q("[data-fs-next]").disabled = index === pages.length - 1;
       q("[data-fs-undo]").disabled = !undo[index]?.length;
@@ -470,6 +473,8 @@
     q("[data-fs-prev]").onclick = () => turn(index - 1);
     q("[data-fs-next]").onclick = () => turn(index + 1);
     q("[data-fs-add]").onclick = () => q("[data-add-page]").click();
+    q("[data-new-sheet]").onclick = () => q("[data-add-page]").click();
+    q("[data-fs-grid]").onclick = () => openPageGrid();
     q("[data-fs-undo]").onclick = () => q("[data-undo]").click();
     q("[data-fs-redo]").onclick = () => q("[data-redo]").click();
     q("[data-fs-more]").onclick = () => showMore();
@@ -1477,7 +1482,7 @@
     // journals and does the write (`pageTransfer`). A move removes the pages
     // here only after the other journal has them.
     const sendLabel = (n) => `${n} ${n === 1 ? "page" : "pages"}`;
-    async function openSendPages() {
+    async function openSendPages({ chosen: preset = null, mode: presetMode = "copy" } = {}) {
       if (readOnly || !pageTransfer || input.isBusy()) return;
       finishPending();
       const dialog = document.createElement("dialog");
@@ -1506,7 +1511,7 @@
         const box = document.createElement("input");
         box.type = "checkbox";
         box.value = String(n);
-        box.checked = n === index;
+        box.checked = preset ? preset.includes(n) : n === index;
         const thumb = document.createElement("canvas");
         thumb.width = W / 5;
         thumb.height = H / 5;
@@ -1528,6 +1533,7 @@
         newTitle.hidden = select.value !== "__new";
         form.elements.title.required = select.value === "__new";
       };
+      if (presetMode === "move") form.elements.mode.value = "move";
       dialog.querySelector("[data-send-cancel]").onclick = () => dialog.close();
       dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
       dialog.addEventListener("close", () => dialog.remove());
@@ -1591,6 +1597,94 @@
       };
     }
     q("[data-send-pages]").onclick = () => { openSendPages().catch((error) => status(error.message)); };
+
+    // ── Page grid (tap "2 / 5") ──
+    // Every page at a glance: tap one to go there. Select pages to copy or
+    // move them to another journal, duplicate them, or delete them.
+    // Undo history is per page index, so any change to the page order clears it.
+    function restructure(nextPages, nextIndex) {
+      pages = nextPages.length ? nextPages : [{ paper: activePage().paper, paperSettings: clone(activePage().paperSettings), strokes: [], objects: [] }];
+      undo.length = 0;
+      redo.length = 0;
+      selection = [];
+      onChange();
+      turn(Math.max(0, Math.min(pages.length - 1, nextIndex)));
+    }
+    function openPageGrid() {
+      if (disposed || input.isBusy()) return;
+      finishPending();
+      const sheet = document.createElement("dialog");
+      sheet.className = "jsk-page-grid";
+      sheet.dataset.dccLayer = "above";
+      sheet.setAttribute("aria-labelledby", panelId + "-grid-title");
+      let selecting = false, picked = new Set(), confirming = false;
+      sheet.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
+      sheet.addEventListener("close", () => sheet.remove());
+      sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });
+      function render() {
+        const count = picked.size;
+        sheet.innerHTML = `<div class="jsk-grid-inner">
+          <span class="jsk-grid-handle" aria-hidden="true"></span>
+          <div class="jsk-grid-head"><h2 id="${panelId}-grid-title">Pages</h2>
+            <span class="jsk-grid-count">${selecting ? `${count} selected` : `${pages.length} ${pages.length === 1 ? "page" : "pages"}`}</span>
+            <span class="jsk-spacer"></span>
+            ${readOnly ? "" : `<button type="button" data-grid-select aria-pressed="${selecting}">${selecting ? "Cancel" : "Select"}</button>`}
+            <button type="button" data-grid-done>Done</button></div>
+          <div class="jsk-grid-pages" role="group" aria-label="Pages">
+            ${pages.map((_, n) => `<button type="button" class="jsk-grid-page" data-grid-page="${n}" ${selecting ? `aria-pressed="${picked.has(n)}"` : n === index ? 'aria-current="page"' : ""} aria-label="Page ${n + 1}${n === index ? ", open" : ""}${selecting && picked.has(n) ? ", selected" : ""}"><canvas width="${W / 5}" height="${H / 5}" aria-hidden="true"></canvas>${selecting && picked.has(n) ? '<span class="jsk-grid-check" aria-hidden="true">✓</span>' : ""}<span class="jsk-grid-num">${n + 1}${n === index ? " · open" : ""}</span></button>`).join("")}
+            ${readOnly || pages.length >= JournalNotebook.MAX_PAGES ? "" : '<button type="button" class="jsk-grid-new" data-grid-new><span aria-hidden="true">+</span>New page</button>'}
+          </div>
+          ${selecting ? `<div class="jsk-grid-actions">${confirming
+            ? `<span class="jsk-grid-warn">Delete ${count} ${count === 1 ? "page" : "pages"}? This cannot be undone.</span><button type="button" class="danger" data-grid-delete-yes>Delete</button><button type="button" data-grid-delete-no>Keep</button>`
+            : `${pageTransfer ? '<button type="button" class="primary" data-grid-copy>Copy to…</button><button type="button" data-grid-move>Move to…</button>' : ""}<button type="button" data-grid-duplicate>Duplicate</button><button type="button" class="danger" data-grid-delete>Delete</button>`}</div>` : ""}
+        </div>`;
+        sheet.querySelectorAll("[data-grid-page]").forEach((button) => {
+          const n = Number(button.dataset.gridPage);
+          const context = button.querySelector("canvas").getContext("2d");
+          context.scale(0.2, 0.2);
+          paintPage(context, pages[n], false);
+          button.onclick = () => {
+            if (!selecting) { sheet.close(); turn(n); return; }
+            picked.has(n) ? picked.delete(n) : picked.add(n);
+            confirming = false;
+            render();
+          };
+        });
+        const on = (selector, run) => { const el = sheet.querySelector(selector); if (el) el.onclick = run; };
+        on("[data-grid-done]", () => sheet.close());
+        on("[data-grid-select]", () => { selecting = !selecting; picked = new Set(selecting ? [index] : []); confirming = false; render(); });
+        on("[data-grid-new]", () => { sheet.close(); q("[data-add-page]").click(); });
+        const chosen = () => [...picked].sort((a, b) => a - b);
+        const need = (run) => () => { if (!picked.size) { status("Select at least one page."); return; } run(); };
+        on("[data-grid-copy]", need(() => { sheet.close(); openSendPages({ chosen: chosen(), mode: "copy" }).catch((error) => status(error.message)); }));
+        on("[data-grid-move]", need(() => { sheet.close(); openSendPages({ chosen: chosen(), mode: "move" }).catch((error) => status(error.message)); }));
+        on("[data-grid-duplicate]", need(() => {
+          const list = chosen();
+          if (pages.length + list.length > JournalNotebook.MAX_PAGES) { status(`A journal holds up to ${JournalNotebook.MAX_PAGES} drawing pages.`); return; }
+          const at = list[list.length - 1] + 1;
+          const copies = list.map((n) => clone(pages[n]));
+          restructure([...pages.slice(0, at), ...copies, ...pages.slice(at)], at);
+          picked = new Set(copies.map((_, k) => at + k));
+          status(`Duplicated ${list.length} ${list.length === 1 ? "page" : "pages"}.`);
+          render();
+        }));
+        on("[data-grid-delete]", need(() => { confirming = true; render(); }));
+        on("[data-grid-delete-no]", () => { confirming = false; render(); });
+        on("[data-grid-delete-yes]", () => {
+          const drop = new Set(picked);
+          const before = [...drop].filter((n) => n < index).length;
+          restructure(pages.filter((_, n) => !drop.has(n)), index - before);
+          status(`Deleted ${drop.size} ${drop.size === 1 ? "page" : "pages"}.`);
+          selecting = false;
+          picked = new Set();
+          confirming = false;
+          render();
+        });
+      }
+      render();
+      document.body.append(sheet);
+      sheet.showModal();
+    }
     stage.querySelectorAll("[data-select-action]").forEach(
       (button) =>
         (button.onclick = () =>

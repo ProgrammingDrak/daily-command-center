@@ -413,18 +413,6 @@
   margin: 0 4px;
   background: var(--line);
 }
-/* Labeled, so it reads as "new page", not as a tool. */
-.journal-sketchbook .jsk-fsbar .jsk-fs-add {
-  white-space: nowrap;
-  padding: 4px 10px;
-  font-weight: 600;
-}
-.jsk-fsbar .jsk-fs-page {
-  min-width: 46px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--ink-muted, var(--ink));
-}
 .journal-sketchbook .jsk-fsbar .jsk-fs-swatch {
   min-width: 30px;
   width: 30px;
@@ -531,9 +519,6 @@
     flex-wrap: wrap;
     row-gap: 4px;
   }
-  .jsk-fsbar .jsk-fs-pages {
-    order: 1;
-  }
   .jsk-fsbar .jsk-fs-actions {
     order: 2;
     margin-left: auto;
@@ -543,10 +528,6 @@
     flex-basis: 100%;
     justify-content: flex-start;
   }
-  /* Swipe turns pages on phones; keep the page count and Add page. */
-  .jsk-fsbar :is([data-fs-prev], [data-fs-next]) {
-    display: none;
-  }
   .journal-sketchbook .jsk-fsbar button {
     min-width: 36px;
     min-height: 38px;
@@ -554,9 +535,6 @@
   }
   .jsk-fsbar .jsk-fs-group {
     gap: 3px;
-  }
-  .jsk-fsbar .jsk-fs-page {
-    min-width: 34px;
   }
   .journal-sketchbook .jsk-fsbar .jsk-minimize {
     padding: 4px 10px;
@@ -630,3 +608,99 @@
 .journal-sketchbook.is-fullscreen .jsk-pull[data-edge="bottom"] { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 .journal-sketchbook.is-fullscreen .jsk-pull[data-edge="top"] { top: calc(72px + env(safe-area-inset-top, 0px)); }
 .journal-sketchbook.is-fullscreen .jsk-pull[data-ready="true"] { background: var(--brand, #3b82f6); border-color: var(--brand, #3b82f6); color: #fff; }
+
+/* ── Option C: a quiet page pill, an end-of-pages card, and a page grid ── */
+.journal-sketchbook .jsk-fs-pill { display: none; }
+.journal-sketchbook.is-fullscreen .jsk-fs-pill {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 3;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-overlay, #1b2638);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.jsk-fs-pill button {
+  min-width: 44px;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 15px var(--font-sans, inherit);
+  cursor: pointer;
+}
+.jsk-fs-pill button:disabled { opacity: 0.35; cursor: default; }
+.jsk-fs-pill .jsk-fs-page { background: var(--surface-raised); min-width: 64px; font-variant-numeric: tabular-nums; }
+.jsk-fs-pill .jsk-fs-sep { width: 1px; height: 24px; background: var(--line); margin: 0 2px; }
+.jsk-fs-pill .jsk-fs-add { white-space: nowrap; }
+/* Keep the pull hint above the pill. */
+.journal-sketchbook.is-fullscreen .jsk-pull[data-edge="bottom"] { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+
+.journal-sketchbook .jsk-new-sheet { display: none; }
+.journal-sketchbook.is-fullscreen .jsk-new-sheet:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  height: 160px;
+  margin: 20px 16px 96px;
+  border: 2px dashed var(--ink-muted);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 16px var(--font-sans, inherit);
+  cursor: pointer;
+}
+.jsk-new-sheet span { font-size: 30px; font-weight: 400; line-height: 1; }
+.jsk-new-sheet small { font-size: 13px; font-weight: 400; color: var(--ink-muted); }
+
+.jsk-page-grid {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(70dvh, 620px);
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  background: var(--surface-overlay, #111a2b);
+  color: var(--ink);
+  box-shadow: 0 -16px 40px rgba(0, 0, 0, 0.4);
+  font-family: var(--font-sans, inherit);
+  overflow: auto;
+}
+.jsk-page-grid::backdrop { background: rgba(15, 23, 42, 0.45); }
+.jsk-grid-inner { display: flex; flex-direction: column; gap: 16px; padding: 12px max(20px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px)); }
+.jsk-grid-handle { align-self: center; width: 48px; height: 5px; border-radius: 3px; background: var(--ink-muted); opacity: 0.6; }
+.jsk-grid-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.jsk-grid-head h2 { margin: 0; font-size: 20px; }
+.jsk-grid-count { font-size: 13px; color: var(--ink-muted); }
+.jsk-grid-head .jsk-spacer { flex: 1; }
+.jsk-page-grid button { min-height: 44px; border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; background: var(--surface-raised); color: var(--ink); font: 600 14px var(--font-sans, inherit); cursor: pointer; }
+.jsk-page-grid button.primary { background: var(--brand, #2563eb); border-color: var(--brand, #2563eb); color: #fff; }
+.jsk-page-grid button.danger { color: var(--danger, #f87171); border-color: color-mix(in srgb, var(--danger, #f87171) 45%, transparent); }
+.jsk-grid-pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 28px 16px; }
+.jsk-page-grid .jsk-grid-page, .jsk-page-grid .jsk-grid-new { position: relative; padding: 0; border: 2px solid transparent; border-radius: 8px; background: transparent; aspect-ratio: 5 / 6; min-height: 0; }
+.jsk-grid-page canvas { width: 100%; height: 100%; border-radius: 6px; background: #fffdf7; display: block; }
+.jsk-grid-page[aria-current="page"] { border-color: var(--ink-muted); }
+.jsk-grid-page[aria-pressed="true"] { border-color: var(--brand, #3b82f6); border-width: 3px; }
+.jsk-grid-check { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--brand, #2563eb); color: #fff; font-size: 14px; line-height: 24px; text-align: center; }
+.jsk-grid-num { position: absolute; left: 0; right: 0; bottom: -22px; font-size: 12px; font-weight: 500; color: var(--ink-muted); text-align: center; }
+.jsk-page-grid .jsk-grid-new { border: 2px dashed var(--brand, #3b82f6); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.jsk-grid-new span { font-size: 30px; font-weight: 400; line-height: 1; }
+.jsk-grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.jsk-grid-warn { font-size: 14px; }
