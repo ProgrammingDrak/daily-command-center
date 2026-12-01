@@ -686,7 +686,8 @@
       markTool();
       paintContext();
       status(`${toolInfo[next]?.[1] || next} selected.`);
-      paint();
+      // Picking a tool changes no ink: redraw the overlay, not every stroke.
+      paint(false);
     }
     function palette(container) {
       container.innerHTML +=
@@ -1023,10 +1024,14 @@
       context.clearRect(0, 0, W, H);
       if (page.paperSettings) InkStrokes.drawPaper(context, {w:W,h:H,paper:page.paperSettings});
       else JournalNotebook.drawPaper(context, page.paper);
+      // Runs of strokes go through drawStrokes, which batches opaque ones.
+      let run = [];
       for (const stroke of page.strokes) {
-        if (stroke.legacy) JournalNotebook.drawLegacy(context, [toStored(stroke)]);
-        else InkStrokes.drawStroke(context, stroke);
+        if (!stroke.legacy) { run.push(stroke); continue; }
+        if (run.length) { InkStrokes.drawStrokes(context, run); run = []; }
+        JournalNotebook.drawLegacy(context, [toStored(stroke)]);
       }
+      if (run.length) InkStrokes.drawStrokes(context, run);
       if (objects) drawObjects(context, page.objects);
     }
     function bounds(item) {
@@ -1131,8 +1136,27 @@
         const button = q(selector);
         button.disabled = !pages[n];
         button.style.visibility = pages[n] ? "visible" : "hidden";
-        if (refresh && pages[n]) paintPage(button.querySelector("canvas").getContext("2d"), pages[n]);
       }
+      if (refresh) peeksStale = true;
+      if (peeksStale) schedulePeeks();
+    }
+    // The neighbor previews draw a moment after a page change, never in the
+    // same frame as the tap, and only while they are on screen (full screen
+    // hides them). A whole page can take a while to draw on an iPad.
+    let peeksStale = true, peekTimer = null;
+    function schedulePeeks() {
+      clearTimeout(peekTimer);
+      peekTimer = setTimeout(() => {
+        if (disposed || input.isBusy()) { if (!disposed) schedulePeeks(); return; }
+        let hidden = false;
+        for (const [selector, n] of [[".jsk-peek-prev", index - 1], [".jsk-peek-next", index + 1]]) {
+          const button = q(selector);
+          if (!pages[n]) continue;
+          if (!button.getClientRects().length) { hidden = true; continue; }
+          paintPage(button.querySelector("canvas").getContext("2d"), pages[n]);
+        }
+        peeksStale = hidden;
+      }, 180);
     }
     function turn(target) {
       finishPending();
@@ -1791,6 +1815,7 @@
         resizer?.disconnect();
         window.removeEventListener("resize", layout);
         clearTimeout(laserTimer);
+        clearTimeout(peekTimer);
         renderer.clear();
         input.destroy();
         for (const image of images.values()) {
