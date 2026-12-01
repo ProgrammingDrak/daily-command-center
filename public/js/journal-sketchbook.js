@@ -44,6 +44,8 @@
     tape: "▱"
   };
   const clone = (value) => JSON.parse(JSON.stringify(value, (key, item) => (key === "image" ? undefined : item)));
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   function fromStored(stroke) {
     return {
       color: stroke.color,
@@ -84,7 +86,7 @@
     zoom: ["zoom-in", "Zoom"],
     tape: ["rectangle-horizontal", "Tape"]
   };
-  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {} } = {}) {
+  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {}, pageTransfer = null } = {}) {
     const panelId = `journal-sketchbook-${++sequence}`;
     stage.classList.add("journal-notebook", "journal-sketchbook");
     let disposed = false;
@@ -184,10 +186,11 @@
         </span>
       </div>
       <div class="jsk-fs-group jsk-fs-actions">
-        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
+        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
       </div>
     </div>
-    <div class="jsk-fs-float"><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
+    <div class="jsk-pull" data-pull hidden aria-hidden="true"></div>
+    <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
     stage.innerHTML = fsBar + `<div class="jsk-menu" role="group" aria-label="Sketchbook menu">
       <button type="button" class="jsk-collapse" data-collapse data-notebook-toggle aria-expanded="false" aria-controls="${panelId}">Sketchbook <span data-chevron aria-hidden="true">›</span></button>
       <button type="button" class="jsk-fullscreen-button" data-expand aria-haspopup="dialog" aria-label="Open sketchbook full screen"><span aria-hidden="true">⤢</span> Full screen</button>
@@ -196,6 +199,7 @@
       <button type="button" data-finger aria-pressed="false" ${readOnly ? "hidden" : ""}>Finger draw: off</button>
       <button type="button" data-export>Export drawing</button>
       <button type="button" data-import ${readOnly ? "hidden" : ""}>Import drawing</button>
+      <button type="button" data-send-pages ${readOnly || !pageTransfer ? "hidden" : ""}>Send pages</button>
       <span class="jsk-page-label" data-page-label></span><span class="jsk-spacer"></span><button type="button" data-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button></div>
       <div data-sketch class="journal-drawer-content" id="${panelId}" hidden>
         <div class="jsk-toolbox" role="group" aria-label="Drawing tools"></div><div class="jsk-context" data-context></div>
@@ -323,6 +327,25 @@
       document.documentElement.style.overflow = full.rootOverflow;
       document.body.style.overflow = full.bodyOverflow;
     }
+    // Optional: hide the device status bar while the sketchbook is full screen
+    // (Fullscreen API). iPadOS does not let Home Screen apps hide it any other
+    // way, so this is a per-device switch in the ⋯ menu. If the browser says no,
+    // the sketchbook simply stays as it is.
+    const HIDE_BAR_KEY = "dcc-sketch-hide-status-bar";
+    const canHideBar = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    const hideBarOn = () => { try { return localStorage.getItem(HIDE_BAR_KEY) === "1"; } catch { return false; } };
+    function hideStatusBar() {
+      if (!hideBarOn() || !canHideBar() || document.fullscreenElement || document.webkitFullscreenElement) return;
+      const root = document.documentElement;
+      const request = root.requestFullscreen?.({ navigationUI: "hide" }) ?? root.webkitRequestFullscreen?.();
+      Promise.resolve(request).then(() => { if (full) full.ownsFullscreen = true; }).catch(() => {});
+    }
+    function showStatusBar(session) {
+      if (!session?.ownsFullscreen) return;
+      session.ownsFullscreen = false;
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+      else if (document.webkitFullscreenElement) document.webkitExitFullscreen?.();
+    }
     function enterFullscreen() {
       if (full || disposed) return;
       if (!window.DCC?.overlay) { setOpen(true); return; }
@@ -356,6 +379,7 @@
       document.body.style.overflow = "hidden";
       history.pushState(Object.assign({}, history.state, { jskSketch: token }), "");
       setOpen(true);
+      hideStatusBar();
       // Full screen is for writing: start with the pen, like a notes app.
       if (!readOnly && tool === "hand") choose("pen");
       syncBar();
@@ -379,6 +403,7 @@
       }
       restoreInline();
       full = null;
+      showStatusBar(session);
       session.handle.close("minimize");
       // Drop the history entry this open pushed, unless Back already did.
       if (reason !== "back" && history.state?.jskSketch === session.token) history.back();
@@ -472,6 +497,13 @@
           [`Finger draw: ${finger ? "on" : "off"}`, () => q("[data-finger]").click(), !readOnly],
           ["Export drawing", () => q("[data-export]").click(), true],
           ["Import drawing", () => q("[data-import]").click(), !readOnly],
+          ["Send pages", () => q("[data-send-pages]").click(), !readOnly && !!pageTransfer],
+          [hideBarOn() ? "Show status bar" : "Hide status bar", () => {
+            const next = !hideBarOn();
+            try { localStorage.setItem(HIDE_BAR_KEY, next ? "1" : "0"); } catch { /* per-device only */ }
+            if (next) hideStatusBar(); else showStatusBar(full);
+            status(next ? "Status bar hidden while full screen, where this device allows it." : "Status bar shown.");
+          }, canHideBar()],
           ["Hand", () => choose("hand"), !readOnly],
           ["Zoom", () => showZoom(), true],
           ["Sticky note", () => showText(true), !readOnly],
@@ -504,12 +536,60 @@
       if (touches.length >= 2 || !fingersDraw)
         touchScroll = { y: averageY(event.touches), top: q(".jsk-gallery").scrollTop };
     }, { passive: true });
+    // Pull past the end of the page, like a notes app: past the bottom turns to
+    // the next page (a new one on the last page); past the top, the previous one.
+    const PULL = 110;
+    let pull = 0;
+    function pullTarget(amount) {
+      if (amount > 0) return index < pages.length - 1 ? "next" : !readOnly && pages.length < JournalNotebook.MAX_PAGES ? "new" : null;
+      if (amount < 0) return index > 0 ? "previous" : null;
+      return null;
+    }
+    function showPull(amount) {
+      pull = amount;
+      const hint = q("[data-pull]");
+      const target = pullTarget(amount);
+      const size = Math.abs(amount);
+      if (!target || size < 24) { hint.hidden = true; return; }
+      const ready = size >= PULL;
+      const words = { next: "next page", new: "a new page", previous: "previous page" }[target];
+      hint.hidden = false;
+      hint.dataset.edge = amount > 0 ? "bottom" : "top";
+      hint.dataset.ready = String(ready);
+      hint.textContent = ready ? `Release for ${words}` : `${amount > 0 ? "↑" : "↓"} Pull for ${words}`;
+      hint.style.setProperty("--pull", String(Math.min(1, size / PULL)));
+    }
+    function releasePull() {
+      const amount = pull, target = pullTarget(amount);
+      showPull(0);
+      if (Math.abs(amount) < PULL || !target) return;
+      if (target === "new") {
+        q("[data-add-page]").click();
+        status(`Page ${pages.length} added.`);
+      } else if (target === "next") turn(index + 1);
+      else {
+        turn(index - 1);
+        // Coming back up lands at the bottom of the previous page.
+        const gallery = q(".jsk-gallery");
+        gallery.scrollTop = gallery.scrollHeight;
+      }
+    }
     paperBox.addEventListener("touchmove", event => {
       // A pen stroke started on this contact (pen pointer events arrive first).
-      if (input.state.activePointerType === "pen") touchScroll = null;
-      if (touchScroll && full) q(".jsk-gallery").scrollTop = touchScroll.top - (averageY(event.touches) - touchScroll.y);
+      if (input.state.activePointerType === "pen") { touchScroll = null; showPull(0); }
+      if (!touchScroll || !full) return;
+      const gallery = q(".jsk-gallery");
+      const wanted = touchScroll.top - (averageY(event.touches) - touchScroll.y);
+      const max = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
+      gallery.scrollTop = wanted;
+      showPull(wanted > max ? wanted - max : wanted < 0 ? wanted : 0);
     }, { passive: true });
-    paperBox.addEventListener("touchend", event => { if (!event.touches.length) touchScroll = null; }, { passive: true });
+    paperBox.addEventListener("touchend", event => {
+      if (event.touches.length) return;
+      if (touchScroll) releasePull();
+      touchScroll = null;
+    }, { passive: true });
+    paperBox.addEventListener("touchcancel", () => { touchScroll = null; showPull(0); }, { passive: true });
     function iconButton(key, labelOverride) {
       const info = toolInfo[key];
       return `<button type="button" data-tool="${key}" aria-pressed="false" data-tooltip="${info[1]}"><span class="jsk-icon" aria-hidden="true">${glyphs[key] || "◇"}</span><span>${labelOverride || info[1]}</span></button>`;
@@ -1391,6 +1471,126 @@
         status("Imported as new pages. Existing pages are preserved.");
       } catch (error) { status(error.message); }
     };
+    // ── Send pages to another journal ──
+    // Pick pages here, then Move or Copy them to the start or end of another
+    // journal (a notebook, a task journal or a day). The host gives the list of
+    // journals and does the write (`pageTransfer`). A move removes the pages
+    // here only after the other journal has them.
+    const sendLabel = (n) => `${n} ${n === 1 ? "page" : "pages"}`;
+    async function openSendPages() {
+      if (readOnly || !pageTransfer || input.isBusy()) return;
+      finishPending();
+      const dialog = document.createElement("dialog");
+      dialog.className = "jsk-send";
+      dialog.dataset.dccLayer = "above";
+      dialog.setAttribute("aria-labelledby", panelId + "-send-title");
+      dialog.innerHTML = `<form method="dialog" class="jsk-send-form">
+        <h2 id="${panelId}-send-title">Send pages</h2>
+        <fieldset class="jsk-send-pages"><legend>Pages <button type="button" data-send-all>Select all</button></legend><div data-send-grid class="jsk-send-grid"></div></fieldset>
+        <fieldset class="jsk-send-choice"><legend>Action</legend>
+          <label><input type="radio" name="mode" value="copy" checked> Copy</label>
+          <label><input type="radio" name="mode" value="move"> Move</label></fieldset>
+        <label class="jsk-send-target">To <select name="target" required><option value="">Loading journals…</option></select></label>
+        <label class="jsk-send-new" hidden>New notebook title <input name="title" maxlength="120" autocomplete="off"></label>
+        <fieldset class="jsk-send-choice"><legend>Put them at the</legend>
+          <label><input type="radio" name="position" value="start"> Start</label>
+          <label><input type="radio" name="position" value="end" checked> End</label></fieldset>
+        <p class="jsk-send-status" role="status" aria-live="polite"></p>
+        <div class="jsk-send-actions"><button type="button" data-send-cancel>Cancel</button><button type="submit" data-send-go>Send</button></div>
+      </form>`;
+      const form = dialog.querySelector("form"), grid = dialog.querySelector("[data-send-grid]");
+      const say = (text) => (dialog.querySelector(".jsk-send-status").textContent = text);
+      pages.forEach((page, n) => {
+        const label = document.createElement("label");
+        label.className = "jsk-send-page";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = String(n);
+        box.checked = n === index;
+        const thumb = document.createElement("canvas");
+        thumb.width = W / 5;
+        thumb.height = H / 5;
+        thumb.setAttribute("aria-hidden", "true");
+        const context = thumb.getContext("2d");
+        context.scale(0.2, 0.2);
+        paintPage(context, page, false);
+        label.append(box, thumb, document.createTextNode(`Page ${n + 1}`));
+        grid.append(label);
+      });
+      const boxes = () => [...grid.querySelectorAll("input")];
+      dialog.querySelector("[data-send-all]").onclick = () => {
+        const all = boxes().every((b) => b.checked);
+        boxes().forEach((b) => (b.checked = !all));
+      };
+      const select = form.elements.target;
+      const newTitle = dialog.querySelector(".jsk-send-new");
+      select.onchange = () => {
+        newTitle.hidden = select.value !== "__new";
+        form.elements.title.required = select.value === "__new";
+      };
+      dialog.querySelector("[data-send-cancel]").onclick = () => dialog.close();
+      dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
+      dialog.addEventListener("close", () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+      try {
+        const targets = await pageTransfer.targets();
+        const groups = new Map();
+        for (const t of targets) {
+          if (!groups.has(t.group)) groups.set(t.group, []);
+          groups.get(t.group).push(t);
+        }
+        select.innerHTML = '<option value="">Choose a journal</option>' +
+          (pageTransfer.createNotebook ? '<option value="__new">+ New notebook…</option>' : "") +
+          [...groups].map(([group, items]) => `<optgroup label="${escapeHtml(group)}">${items.map((t) => `<option value="${escapeHtml(t.slug)}">${escapeHtml(t.title)}</option>`).join("")}</optgroup>`).join("");
+      } catch (error) {
+        select.innerHTML = '<option value="">Journals unavailable</option>';
+        say(error.message);
+      }
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const chosen = boxes().filter((b) => b.checked).map((b) => Number(b.value));
+        if (!chosen.length) return say("Choose at least one page.");
+        if (!select.value) return say("Choose where the pages go.");
+        if (disposed || input.isBusy()) return say("Finish the current stroke first.");
+        const mode = form.elements.mode.value, position = form.elements.position.value;
+        const go = dialog.querySelector("[data-send-go]");
+        go.disabled = true;
+        say("Sending…");
+        try {
+          finishPending();
+          const sent = chosen.map((n) => cleanPage(pages[n]));
+          const markdown = JournalNotebook.pack("", sent.map((p) => p.strokes.map(toStored)), sent.map((p) => p.paper), sent.map((p) => clone(p.objects)), sent.map((p) => p.paperSettings));
+          let target = select.value, title = select.selectedOptions[0]?.textContent || "";
+          if (target === "__new") {
+            const made = await pageTransfer.createNotebook(form.elements.title.value.trim());
+            target = made.slug;
+            title = made.title;
+          }
+          await pageTransfer.send({ target, pages: markdown, position, mode, count: chosen.length });
+          if (disposed) return;
+          if (mode === "move") {
+            const drop = new Set(chosen);
+            const kept = pages.filter((_, n) => !drop.has(n));
+            const before = chosen.filter((n) => n < index).length;
+            pages = kept.length ? kept : [{ paper: activePage().paper, paperSettings: clone(activePage().paperSettings), strokes: [], objects: [] }];
+            // Undo history is per page index, and the indexes just changed.
+            undo.length = 0;
+            redo.length = 0;
+            selection = [];
+            // The page on screen stays on screen; if it moved, the next one shows.
+            onChange();
+            turn(index - before);
+          }
+          dialog.close();
+          status(`${mode === "move" ? "Moved" : "Copied"} ${sendLabel(chosen.length)} to ${title}.`);
+        } catch (error) {
+          go.disabled = false;
+          say(error.status === 409 ? `${title} changed on another device. Open it, let it sync, then try again.` : error.message);
+        }
+      };
+    }
+    q("[data-send-pages]").onclick = () => { openSendPages().catch((error) => status(error.message)); };
     stage.querySelectorAll("[data-select-action]").forEach(
       (button) =>
         (button.onclick = () =>
@@ -1463,6 +1663,18 @@
         return pages.map((page) => page.strokes.map(toStored));
       },
       isBusy() { return input.isBusy(); },
+      // Quiet save state for the full-screen bar: no pop-ups while writing.
+      // Only a failure is announced (through the status line).
+      setSaveState(state, text) {
+        if (disposed) return;
+        stage.querySelectorAll("[data-save-state]").forEach((el) => {
+          el.dataset.state = state || "";
+          // Short labels in a fixed-width slot: the toolbar never shifts.
+          el.textContent = { saved: "✓ Saved", saving: "Saving…", pending: "Unsaved", error: "Not saved" }[state] || "";
+          el.title = text || "";
+        });
+        if (state === "error") status(text);
+      },
       readPapers() { return pages.map(page => clone(page.paperSettings)); },
       readCommitted() { return pages.map(page => page.strokes.map(toStored)); },
       readTemplates() {

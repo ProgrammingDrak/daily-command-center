@@ -1,15 +1,30 @@
-/* global InkStore, InkArchive, InkSync, InkStrokes, JournalDrafts */
+/* global JournalDrafts, JournalSurface, InkMigration, InkStrokes */
+// Library: every journal on one shelf, all opened in the same journal workspace.
+//
+// Books on the shelf:
+//   Journals        every day journal (journal/YYYY/YYYY-MM-DD)
+//   Task journals   every task journal (journal/YYYY/tasks/<block id>)
+//   each notebook   one Library notebook (journal/YYYY/notebooks/<slug>)
+// All of them are `type: journal` vault notes, edited by JournalSurface, saved
+// locally first (JournalDrafts) and then synced to the vault.
 (function () {
   "use strict";
   const DEFAULT_LAYOUT = "shelf";
   const COLORS = {
     journals: "#36564f",
+    tasks: "#6a4f47",
     slate: "#344b68",
     moss: "#36564f",
     clay: "#6a4f47",
     plum: "#544868",
     ink: "#30394c",
     sand: "#756446"
+  };
+  const NOTEBOOK_COLORS = ["slate", "plum", "ink", "sand", "moss", "clay"];
+  const KIND_TEXT = {
+    day: { book: "Journals", eyebrow: "Daily entry", cover: "Daily journal", note: "Your days, together", list: "Daily entries" },
+    task: { book: "Task journals", eyebrow: "Task journal", cover: "Task journals", note: "What the work was like", list: "Tasks" },
+    notebook: { book: "Notebooks", eyebrow: "Notebook", cover: "Notebook", note: "A place to think", list: "Notebooks" }
   };
   const root = document.getElementById("library-root"),
     live = document.getElementById("library-status");
@@ -20,11 +35,9 @@
     );
   let owner = null,
     drafts = null,
-    notebooks = [],
-    journals = [],
+    entries = [],
     active = null,
-    entry = null,
-    frame = null;
+    entry = null;
   let pendingTimer,
     syncTimer,
     syncing = null,
@@ -37,35 +50,33 @@
     localFailure = false,
     attaching = false,
     filter = "all",
-    search = "";
+    search = "",
+    vaultOnlyInk = 0;
   let localLabel = "Opening local storage",
     remoteLabel = "Checking vault";
   const DCC = (window.DCC = window.DCC || {});
   DCC.esc = esc;
   async function api(url, options = {}) {
-    const res = await fetch(url, { credentials: "same-origin", cache: "no-store", ...options });
-    const data = await res.json().catch(() => ({ error: `Invalid server response (${res.status})` }));
-    if (!res.ok) {
-      const error = Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
-      if ([401, 403].includes(res.status)) {
+    try {
+      return await JournalSurface.request(url, options);
+    } catch (error) {
+      if ([401, 403].includes(error.status)) {
         blocked = true;
         remoteLabel = "Sign in required";
         status();
       }
       throw error;
     }
-    return data;
   }
   DCC.api = api;
   DCC.toast = (message) => {
     live.textContent = message;
   };
-  const json = (method, body) => ({
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
+  const json = JournalSurface.json;
   const path = (slug) => "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
+  const kindOf = (record) => JournalSurface.kindOf(record);
+  const titleOf = (record) => JournalSurface.titleOf(record);
+  const ofKind = (kind) => entries.filter((e) => kindOf(e) === kind);
   const today = () => {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: "America/New_York",
@@ -83,8 +94,28 @@
       day: "numeric",
       year: "numeric"
     });
-  const isBusy = () => !!entry?.isBusy() || !!frame || attaching;
+  const headingOf = (record) =>
+    kindOf(record) === "day" && record.frontmatter?.date ? dateLabel(record.frontmatter.date) : titleOf(record);
+  const slugWord = (title) =>
+    String(title || "")
+      .toLowerCase()
+      .replace(/['"]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "untitled";
+  const randomTail = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const isBusy = () => !!entry?.isBusy() || attaching;
+  // The Library saves on the device first (JournalDrafts), so the sketchbook's
+  // full-screen indicator shows the local save state.
+  function saveState() {
+    if (!entry?.saveState) return;
+    if (/failed/i.test(localLabel)) entry.saveState("error", localLabel);
+    else if (/^Saving/.test(localLabel)) entry.saveState("saving", "Saving…");
+    else if (/^(Saved locally|Local copy ready)/.test(localLabel)) entry.saveState("saved", "Saved on this device");
+  }
   function status() {
+    saveState();
     const text = [localLabel, remoteLabel].filter(Boolean).join(" · ");
     root.querySelector("[data-status]")?.replaceChildren(document.createTextNode(text));
     live.textContent = text;
@@ -125,7 +156,7 @@
       status();
       scheduleSync();
       return true;
-    } catch (error) {
+    } catch {
       localFailure = true;
       localLabel = "Local save failed. Keep this page open";
       status();
@@ -143,6 +174,26 @@
     clearTimeout(pendingTimer);
     pendingTimer = setTimeout(flush, 700);
     scheduleSync();
+  }
+  // A journal made on this device while offline is created in the vault first.
+  async function createRemote(record) {
+    if (kindOf(record) === "notebook") {
+      const made = await api(
+        "/api/vault/journal",
+        json("POST", { kind: "notebook", title: record.frontmatter.title, slug: record.slug })
+      );
+      if (!made.created && (made.node.body || "").trim())
+        throw Object.assign(new Error("A notebook with this address exists in the vault. Your local draft is kept."), {
+          status: 409
+        });
+      return made.node.hash;
+    }
+    const daily = await api("/api/vault/daily", json("POST", { date: record.frontmatter.date }));
+    if (!daily.created && (daily.node.body || "").trim())
+      throw Object.assign(new Error("A journal for this date exists in the vault. Your local draft is kept."), {
+        status: 409
+      });
+    return daily.node.hash;
   }
   async function syncJournals() {
     if (blocked || !drafts || syncing) return syncing;
@@ -172,14 +223,7 @@
             blocked = true;
             throw new Error("Account changed. Reopen Library before syncing");
           }
-          if (record.pendingCreate) {
-            const daily = await api("/api/vault/daily", json("POST", { date: record.frontmatter.date }));
-            if (!daily.created && (daily.node.body || "").trim())
-              throw Object.assign(new Error("A journal for this date exists in the vault. Your local draft is kept."), {
-                status: 409
-              });
-            record = await drafts.setBase(record.slug, daily.node.hash);
-          }
+          if (record.pendingCreate) record = await drafts.setBase(record.slug, await createRemote(record));
           if (!record.hash) throw new Error("Journal has no verified vault version. Local copy kept");
           const result = await api(
             path(record.slug),
@@ -221,9 +265,8 @@
     }
   }
   async function refresh() {
-    notebooks = await InkStore.listNotebooks();
-    let records = await drafts.list();
-    journals = records.map((r) => ({ slug: r.slug, frontmatter: r.frontmatter, dirty: r.dirty, conflict: r.conflict }));
+    const records = (await drafts.list()).filter((r) => JournalSurface.isJournalSlug(r.slug));
+    entries = records.map((r) => ({ slug: r.slug, frontmatter: r.frontmatter, dirty: r.dirty, conflict: r.conflict }));
     if (navigator.onLine && !blocked) {
       try {
         const nodes = await api("/api/vault/nodes?type=journal");
@@ -235,18 +278,23 @@
         if (gone.length) {
           await Promise.all(gone.map((r) => drafts.remove(r.slug)));
           const goneSlugs = new Set(gone.map((r) => r.slug));
-          journals = journals.filter((n) => !goneSlugs.has(n.slug));
+          entries = entries.filter((n) => !goneSlugs.has(n.slug));
         }
-        const merged = new Map(journals.map((n) => [n.slug, n]));
+        const merged = new Map(entries.map((n) => [n.slug, n]));
         for (const node of nodes)
-          if (String(node.slug).startsWith("journal/") && !node.sensitive)
+          if (JournalSurface.isJournalSlug(node.slug) && !node.sensitive)
             merged.set(node.slug, { ...node, ...(merged.get(node.slug) || {}) });
-        journals = [...merged.values()];
+        entries = [...merged.values()];
       } catch (error) {
         notify(error);
       }
     }
-    journals.sort((a, b) => String(b.frontmatter?.date || b.slug).localeCompare(String(a.frontmatter?.date || a.slug)));
+    entries.sort((a, b) => {
+      const ka = kindOf(a), kb = kindOf(b);
+      if (ka === "day" && kb === "day")
+        return String(b.frontmatter?.date || b.slug).localeCompare(String(a.frontmatter?.date || a.slug));
+      return titleOf(a).localeCompare(titleOf(b));
+    });
   }
   function download(content, name, type) {
     const url = URL.createObjectURL(new Blob([content], { type })),
@@ -256,56 +304,28 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  async function exportNotebooks() {
-    try {
-      const archive = InkArchive.build(await InkStore.exportEntries());
-      download(InkArchive.serialize(archive), InkArchive.filename(archive, "library"), "application/json");
-    } catch (error) {
-      notify(error);
-    }
-  }
-  async function shelf() {
-    if (!(await flush())) return;
+  function closeEntry() {
     loadRequest++;
     entry?.destroy();
     entry = null;
     active = null;
     version = 0;
     savedVersion = 0;
-    if (frame) {
-      frame.remove();
-      frame = null;
-    }
+  }
+  async function shelf() {
+    if (!(await flush())) return;
+    closeEntry();
     await refresh();
     const u = new URL(location.href);
     u.search = "";
     history.replaceState({}, "", u);
     root.innerHTML = `<div class="lr-head"><div><div class="lr-eyebrow">Daily Command Center</div><h1>Library</h1><p class="lr-sub">Your days, your ideas, a place for both.</p></div><button class="lr-button primary" data-create>+ Notebook</button></div>
-      <div class="lr-toolbar"><div class="lr-tabs" role="tablist" aria-label="Library filter"><button role="tab" data-filter="all" aria-selected="true">All notebooks</button><button role="tab" data-filter="journal" aria-selected="false">Journals</button><button role="tab" data-filter="notebook" aria-selected="false">Notebooks</button></div><input class="lr-search" type="search" aria-label="Search notebooks" placeholder="Find a notebook…"></div>
-      <div data-shelf></div><div class="lr-actions lr-export-actions"><button class="lr-button" data-export-books>Export notebooks</button><button class="lr-button" data-import-books>Import notebooks</button><input type="file" data-import-file accept="application/json,.json" hidden><button class="lr-button" data-sync>Sync now</button><span class="lr-sub" data-status></span></div>`;
+      <div class="lr-toolbar"><div class="lr-tabs" role="tablist" aria-label="Library filter"><button role="tab" data-filter="all" aria-selected="true">All</button><button role="tab" data-filter="journal" aria-selected="false">Journals</button><button role="tab" data-filter="notebook" aria-selected="false">Notebooks</button></div><input class="lr-search" type="search" aria-label="Search notebooks" placeholder="Find a notebook…"></div>
+      <div data-shelf></div><div data-convert></div><div class="lr-actions lr-export-actions"><button class="lr-button" data-sync>Sync now</button><span class="lr-sub" data-status></span></div>`;
     root.querySelector("[data-create]").onclick = () => document.getElementById("library-dialog").showModal();
-    root.querySelector("[data-export-books]").onclick = exportNotebooks;
-    root.querySelector("[data-import-books]").onclick = () => root.querySelector("[data-import-file]").click();
-    root.querySelector("[data-import-file]").onchange = async (event) => {
-      const file = event.target.files[0];
-      event.target.value = "";
-      if (!file) return;
-      try {
-        if (file.size > 50 * 1024 * 1024) throw new Error("Archive is too large");
-        const archive = InkArchive.parse(await file.text());
-        const planned = InkArchive.plan(archive, { existingIds: await InkStore.notebookIds(), uid: InkStore.uid });
-        await InkStore.importNotebooks(planned);
-        await shelf();
-        notebookSync.nudge();
-        DCC.toast("Imported notebooks. Existing books were preserved");
-      } catch (error) {
-        notify(error);
-      }
-    };
     root.querySelector("[data-sync]").onclick = () => {
       blocked = false;
       syncJournals().catch(notify);
-      notebookSync.nudge(0);
     };
     root.querySelectorAll("[data-filter]").forEach(
       (button) =>
@@ -326,18 +346,25 @@
       .querySelectorAll("[data-filter]")
       .forEach((b) => b.setAttribute("aria-selected", String(b.dataset.filter === filter)));
     paintShelf();
+    paintConvert();
     status();
   }
   function paintShelf() {
+    const days = ofKind("day"), tasks = ofKind("task");
     const books = [
-      {
-        id: "journals",
-        title: "Journals",
-        kind: "journal",
-        cover: "journals",
-        description: `${journals.length} daily entries`
-      },
-      ...notebooks.map((n) => ({ ...n, kind: "notebook", description: "Notebook" }))
+      { id: "journals", title: "Journals", kind: "journal", cover: "journals", top: "Daily journal", note: KIND_TEXT.day.note, description: `${days.length} daily entries` },
+      ...(tasks.length
+        ? [{ id: "tasks", title: "Task journals", kind: "journal", cover: "tasks", top: "Task journals", note: KIND_TEXT.task.note, description: `${tasks.length} task ${tasks.length === 1 ? "journal" : "journals"}` }]
+        : []),
+      ...ofKind("notebook").map((n, i) => ({
+        id: n.slug,
+        title: titleOf(n),
+        kind: "notebook",
+        cover: n.frontmatter?.cover || NOTEBOOK_COLORS[i % NOTEBOOK_COLORS.length],
+        top: "Notebook",
+        note: KIND_TEXT.notebook.note,
+        description: n.dirty ? "Local changes waiting" : "Notebook"
+      }))
     ];
     const visible = books.filter(
       (b) => (filter === "all" || b.kind === filter) && b.title.toLowerCase().includes(search.toLowerCase())
@@ -345,23 +372,53 @@
     const host = root.querySelector("[data-shelf]");
     if (!host) return;
     host.innerHTML = visible.length
-      ? `<div class="lr-shelf" data-layout="${DEFAULT_LAYOUT}">${visible.map((b) => `<div class="lr-book-slot"><button class="lr-book-menu" type="button" data-book-menu="${esc(b.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(b.title)}" title="Actions">☰</button><button class="lr-book" data-open="${esc(b.id)}" aria-label="Open ${esc(b.title)}"><div class="lr-cover" style="--book-color:${COLORS[b.cover] || COLORS.slate}"><div class="lr-cover-top">${b.kind === "journal" ? "Daily journal" : "Notebook"}</div><div><div class="lr-cover-name">${esc(b.title)}</div><div class="lr-cover-note">${b.kind === "journal" ? "Your days, together" : "A place to think"}</div></div><span aria-hidden="true">▤</span></div><div class="lr-book-meta"><strong class="lr-book-title">${esc(b.title)}</strong><small>${esc(b.description)}</small></div></button></div>`).join("")}</div>`
+      ? `<div class="lr-shelf" data-layout="${DEFAULT_LAYOUT}">${visible.map((b) => `<div class="lr-book-slot"><button class="lr-book-menu" type="button" data-book-menu="${esc(b.id)}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(b.title)}" title="Actions">☰</button><button class="lr-book" data-open="${esc(b.id)}" aria-label="Open ${esc(b.title)}"><div class="lr-cover" style="--book-color:${COLORS[b.cover] || COLORS.slate}"><div class="lr-cover-top">${esc(b.top)}</div><div><div class="lr-cover-name">${esc(b.title)}</div><div class="lr-cover-note">${esc(b.note)}</div></div><span aria-hidden="true">▤</span></div><div class="lr-book-meta"><strong class="lr-book-title">${esc(b.title)}</strong><small>${esc(b.description)}</small></div></button></div>`).join("")}</div>`
       : '<div class="lr-empty"><h2>No matching notebooks</h2><p>Try another title, or create a notebook.</p></div>';
     host.querySelectorAll("[data-open]").forEach(
-      (button) =>
-        (button.onclick = () => {
-          if (button.dataset.open === "journals") openJournals().catch(notify);
-          else openNotebook(button.dataset.open).catch(notify);
-        })
+      (button) => (button.onclick = () => openBook(button.dataset.open).catch(notify))
     );
     host.querySelectorAll("[data-book-menu]").forEach((button) => (button.onclick = (event) => {
       event.stopPropagation();
       toggleBookMenu(button);
     }));
   }
+  function openBook(id) {
+    if (id === "journals") return openEntry(ofKind("day")[0]?.slug, "day");
+    if (id === "tasks") return openEntry(ofKind("task")[0]?.slug, "task");
+    return openEntry(id, "notebook");
+  }
+  // Old Mycelium Ink notebooks whose only copy is in the vault (their device
+  // copy is gone) are converted on request. Device copies convert on their own.
+  function paintConvert() {
+    const host = root.querySelector("[data-convert]");
+    if (!host) return;
+    host.replaceChildren();
+    if (!vaultOnlyInk) return;
+    const notice = document.createElement("div");
+    notice.className = "lr-notice";
+    const text = document.createElement("span");
+    text.textContent = `${vaultOnlyInk} old Ink ${vaultOnlyInk === 1 ? "notebook is" : "notebooks are"} only in the vault. Open the Library once on each device that had Ink notebooks first, then convert these.`;
+    const button = document.createElement("button");
+    button.className = "lr-button";
+    button.textContent = "Convert to notebooks";
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const out = await api("/api/vault/journal-ink-convert", json("POST", {}));
+        vaultOnlyInk = 0;
+        DCC.toast(`Converted ${out.converted.length} ${out.converted.length === 1 ? "notebook" : "notebooks"}${out.failed.length ? `. ${out.failed.length} could not be read` : ""}`);
+        await shelf();
+      } catch (error) {
+        button.disabled = false;
+        notify(error);
+      }
+    };
+    notice.append(text, button);
+    host.append(notice);
+  }
 
-  // ── Book actions (☰). Notebooks: Open, Rename, Delete. The Journals book is
-  // every daily entry together, so it offers no one-tap delete-all. ──────────
+  // ── Book actions (☰). Notebooks: Open, Rename, Delete. Journals and Task
+  // journals hold many entries, so they offer no one-tap delete-all. ──────────
   let bookMenu = null;
   function closeBookMenu({ restoreFocus = false } = {}) {
     if (!bookMenu) return;
@@ -376,9 +433,12 @@
     const wasOpen = bookMenu?.button === button;
     closeBookMenu();
     if (wasOpen) return;
-    const items = id === "journals"
-      ? [["Open", () => openJournals().catch(notify)], ["Open today", () => createDay(today()).catch(notify)]]
-      : [["Open", () => openNotebook(id).catch(notify)], ["Rename", () => renameBook(id)], ["Delete", () => deleteBook(id).catch(notify), "danger"]];
+    const items =
+      id === "journals"
+        ? [["Open", () => openBook(id).catch(notify)], ["Open today", () => createDay(today()).catch(notify)]]
+        : id === "tasks"
+          ? [["Open", () => openBook(id).catch(notify)]]
+          : [["Open", () => openBook(id).catch(notify)], ["Rename", () => renameNotebook(id)], ["Delete", () => deleteEntry(id).catch(notify), "danger"]];
     const menu = document.createElement("div");
     menu.className = "lr-menu";
     menu.setAttribute("role", "menu");
@@ -415,22 +475,30 @@
     }
   });
 
-  function renameBook(id) {
-    const nb = notebooks.find((n) => n.id === id);
-    if (!nb) return;
+  // A rename is a local edit like any other: saved on the device, then synced.
+  function renameNotebook(slug) {
+    const book = entries.find((n) => n.slug === slug);
+    if (!book) return;
     const dialog = document.getElementById("library-rename-dialog");
     const input = dialog.querySelector("input");
-    input.value = nb.title;
+    input.value = titleOf(book);
     dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
     dialog.querySelector("form").onsubmit = async (event) => {
       event.preventDefault();
-      const title = input.value.trim();
+      const title = input.value.replace(/\s+/g, " ").trim().slice(0, 120);
       if (!title) return;
       try {
-        await InkStore.renameNotebook(id, title);
+        if (active?.slug === slug && !(await flush())) throw new Error("Could not save this notebook first. Try again");
+        const record = active?.slug === slug ? active : (await drafts.read(slug)) || (await drafts.cache(await api(path(slug))));
+        const stored = await drafts.edit({ ...record, frontmatter: { ...record.frontmatter, title } });
+        if (active?.slug === slug) {
+          active = { ...stored };
+          root.querySelector("[data-entry-title]")?.replaceChildren(document.createTextNode(title));
+        }
         dialog.close();
+        scheduleSync(500);
         await refresh();
-        paintShelf();
+        if (!active) paintShelf();
         DCC.toast(`Renamed to “${title}”`);
       } catch (error) {
         notify(error);
@@ -440,67 +508,6 @@
     input.select();
   }
 
-  async function deleteBook(id) {
-    const nb = notebooks.find((n) => n.id === id);
-    if (!nb) return;
-    const pages = await InkStore.listPages(id);
-    const dialog = document.getElementById("library-delete-dialog");
-    const confirm = dialog.querySelector("[data-confirm]");
-    dialog.querySelector("h2").textContent = "Delete notebook?";
-    dialog.querySelector("[data-message]").textContent =
-      `Delete “${nb.title}” and its ${pages.length} ${pages.length === 1 ? "page" : "pages"}? ` +
-      "It is removed from this device and from your vault. This cannot be undone.";
-    dialog.querySelector("[data-error]").textContent = "";
-    confirm.disabled = false;
-    dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
-    confirm.onclick = async () => {
-      confirm.disabled = true;
-      try {
-        // Vault copy first: if the vault cannot be reached, nothing is deleted and
-        // the notebook stays on the shelf to retry. 403 means this account has no
-        // personal vault, so there is no copy to remove.
-        if (!navigator.onLine) throw new Error("You're offline. Connect to delete this notebook everywhere.");
-        const res = await fetch("/api/vault/notebook/" + encodeURIComponent(id), { method: "DELETE", credentials: "same-origin" });
-        if (!res.ok && res.status !== 403) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || `Could not delete the vault copy (${res.status})`);
-        }
-        await InkStore.deleteNotebook(id);
-        dialog.close();
-        await refresh();
-        paintShelf();
-        DCC.toast(`Deleted “${nb.title}”`);
-      } catch (error) {
-        dialog.querySelector("[data-error]").textContent = error.message || "Could not delete this notebook";
-        confirm.disabled = false;
-      }
-    };
-    dialog.showModal();
-  }
-  async function openNotebook(id) {
-    if (!(await flush())) return;
-    entry?.destroy();
-    entry = null;
-    active = null;
-    const nb = notebooks.find((n) => n.id === id);
-    if (!nb) throw new Error("Notebook unavailable");
-    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(nb.title)}</span></nav><iframe class="lr-notebook-frame" title="${esc(nb.title)} notebook" src="/library/notebook?notebook=${encodeURIComponent(id)}"></iframe>`;
-    frame = root.querySelector("iframe");
-    live.textContent = "";
-    root.querySelector("[data-library]").onclick = async () => {
-      try {
-        if (frame?.contentWindow?.InkApp?.isBusy()) return;
-        if (frame?.contentWindow?.InkApp && !(await frame.contentWindow.InkApp.savePage())) return;
-        await shelf();
-        notebookSync.nudge();
-      } catch (error) {
-        notify(error);
-      }
-    };
-    const u = new URL(location.href);
-    u.searchParams.set("notebook", id);
-    history.replaceState({}, "", u);
-  }
   async function getJournal(slug) {
     const local = await drafts.read(slug);
     if (local?.dirty || !navigator.onLine) {
@@ -515,111 +522,135 @@
       return local;
     }
   }
-  async function openJournals(slug) {
+  // Pages sent from this journal to another one. The target's local copy is
+  // synced first, so the vault write never collides with unsynced edits here.
+  const pageTransfer = () =>
+    JournalSurface.vaultPages({
+      source: () => active?.slug,
+      async beforeSend(target) {
+        if (!(await flush())) throw new Error("Could not save this journal first. Try again");
+        await syncJournals();
+        const record = await drafts.read(target);
+        if (record?.dirty || record?.conflict || record?.pendingCreate)
+          throw new Error("That journal has changes on this device that are not synced yet. Open it, let it sync, then try again.");
+      },
+      async afterSend(result) {
+        if (await drafts.read(result.slug)) await drafts.cache(result.node);
+      },
+      async afterCreate(result) {
+        await drafts.cache(result.node);
+        await refresh();
+      }
+    });
+  async function openEntry(slug, kind) {
     if (!(await flush())) return;
     const request = ++loadRequest;
-    const target = slug || journals[0]?.slug;
-    if (!target) {
-      await createDay(today());
+    if (!slug) {
+      if (kind === "day") await createDay(today());
+      else await shelf();
       return;
     }
-    const record = await getJournal(target);
+    const record = await getJournal(slug);
     if (request !== loadRequest) return;
+    kind = kindOf(record);
+    const text = KIND_TEXT[kind];
+    const siblings = ofKind(kind);
+    if (!siblings.some((n) => n.slug === slug)) siblings.unshift(record);
     entry?.destroy();
     entry = null;
     active = record;
     version = 0;
     savedVersion = 0;
-    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ Journals</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>Journals</h2><p class="lr-sub">Your days, together</p><button class="lr-button" data-today>Open today</button><div class="lr-month">Daily entries</div>${journals.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === target}">${esc(n.frontmatter?.date || n.slug.split("/").pop())}${n.dirty ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor"><select class="lr-mobile-date" aria-label="Journal date">${journals.map((n) => `<option value="${esc(n.slug)}" ${n.slug === target ? "selected" : ""}>${esc(n.frontmatter?.date || n.slug)}</option>`).join("")}</select><div class="lr-editor-head"><div><div class="lr-eyebrow">Daily entry</div><h2>${esc(record.frontmatter?.date ? dateLabel(record.frontmatter.date) : record.frontmatter?.title || target)}</h2><div class="lr-caption" data-status></div></div><div class="lr-actions"><button class="lr-button" data-save>Save</button><button class="lr-button" data-attach>Attach</button><button class="lr-button" data-export-entry>Export entry</button><button class="lr-button danger" data-delete-entry>Delete</button><button class="lr-button lr-today-mobile" data-new-day>Today</button></div></div><div data-format class="lr-actions"></div><div data-cover class="memory-story-cover"></div><div data-text class="memory-inline-story"></div><input data-file type="file" hidden></section></div>`;
+    const label = (n) => (kind === "day" ? n.frontmatter?.date || n.slug.split("/").pop() : titleOf(n));
+    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(kind === "notebook" ? titleOf(record) : text.book)}</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>${esc(text.book)}</h2><p class="lr-sub">${esc(text.note)}</p>${kind === "day" ? '<button class="lr-button" data-today>Open today</button>' : kind === "notebook" ? '<button class="lr-button" data-new-notebook>+ Notebook</button>' : ""}<div class="lr-month">${esc(text.list)}</div>${siblings.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === slug}">${esc(label(n))}${n.dirty ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor"><select class="lr-mobile-date" aria-label="${esc(text.book)}">${siblings.map((n) => `<option value="${esc(n.slug)}" ${n.slug === slug ? "selected" : ""}>${esc(label(n))}</option>`).join("")}</select><div class="lr-editor-head"><div><div class="lr-eyebrow">${esc(text.eyebrow)}</div><h2 data-entry-title>${esc(headingOf(record))}</h2><div class="lr-caption" data-status></div></div><div class="lr-actions"><button class="lr-button" data-save>Save</button><button class="lr-button" data-attach>Attach</button>${kind === "notebook" ? '<button class="lr-button" data-rename>Rename</button>' : ""}<button class="lr-button" data-export-entry>Export</button><button class="lr-button danger" data-delete-entry>Delete</button>${kind === "day" ? '<button class="lr-button lr-today-mobile" data-new-day>Today</button>' : ""}</div></div><div data-format class="lr-actions"></div><div data-cover class="memory-story-cover"></div><div data-text class="memory-inline-story"></div><input data-file type="file" hidden></section></div>`;
     const upload = async (file) => {
       if (attaching) throw new Error("Wait for the current attachment");
       attaching = true;
       try {
         const form = new FormData();
         form.append("file", file, file.name);
-        form.append("slug", target);
+        form.append("slug", slug);
         return await api("/api/vault/attach", { method: "POST", body: form });
       } finally {
         attaching = false;
       }
     };
-    const attach = async (file) => {
-      const source = entry;
-      try {
-        const result = await upload(file);
-        if (entry !== source) return;
-        source.insert(result.markdown || `![${file.name.replace(/[\[\]]/g, "")} ](${result.ref})`);
-        changed();
-      } catch (error) {
-        notify(error);
-      }
-    };
-    entry = DCC.CompletionMemories.mountJournalEntry(
-      root.querySelector("[data-cover]"),
-      root.querySelector("[data-text]"),
-      record.body,
-      { notebook: true, onChange: changed, onAttachment: attach, onNotebookImage: upload,
-        // Minimizing the full-screen sketchbook saves locally now, not after the debounce.
-        onSketchMinimize: () => { flush(); } }
-    );
-    entry.mountFormatting(root.querySelector("[data-format]"));
-    const dateControl = document.createElement("input");
-    dateControl.type = "date";
-    dateControl.className = "lr-date-input";
-    dateControl.setAttribute("aria-label", "Open journal date");
-    dateControl.value = record.frontmatter?.date || today();
-    dateControl.onchange = () => {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(dateControl.value)) createDay(dateControl.value).catch(notify);
-    };
-    root.querySelector("[data-format]").prepend(dateControl);
-    const text = root.querySelector("[data-text]");
-    text.setAttribute("role", "textbox");
-    text.setAttribute("aria-label", "Journal text");
-    text.setAttribute("aria-multiline", "true");
-    root.querySelector("[data-collapse]").click();
+    entry = JournalSurface.mount({
+      cover: root.querySelector("[data-cover]"),
+      text: root.querySelector("[data-text]"),
+      format: root.querySelector("[data-format]"),
+      body: record.body,
+      label: kind === "notebook" ? "Notebook text" : kind === "task" ? "Task journal text" : "Journal text",
+      onChange: changed,
+      upload,
+      onUploadError: notify,
+      // Minimizing the full-screen sketchbook saves locally now, not after the debounce.
+      onSketchMinimize: () => { flush(); },
+      pageTransfer: pageTransfer()
+    });
+    if (kind === "day") {
+      const dateControl = document.createElement("input");
+      dateControl.type = "date";
+      dateControl.className = "lr-date-input";
+      dateControl.setAttribute("aria-label", "Open journal date");
+      dateControl.value = record.frontmatter?.date || today();
+      dateControl.onchange = () => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateControl.value)) createDay(dateControl.value).catch(notify);
+      };
+      root.querySelector("[data-format]").prepend(dateControl);
+    }
+    root.querySelector("[data-collapse]")?.click();
     root.querySelector("[data-library]").onclick = () => shelf().catch(notify);
     root
       .querySelectorAll("[data-entry]")
-      .forEach((b) => (b.onclick = () => openJournals(b.dataset.entry).catch(notify)));
-    root.querySelector(".lr-mobile-date").onchange = (e) => openJournals(e.target.value).catch(notify);
-    root.querySelector("[data-today]").onclick = root.querySelector("[data-new-day]").onclick = () =>
-      createDay(today()).catch(notify);
+      .forEach((b) => (b.onclick = () => openEntry(b.dataset.entry, kind).catch(notify)));
+    root.querySelector(".lr-mobile-date").onchange = (e) => openEntry(e.target.value, kind).catch(notify);
+    for (const selector of ["[data-today]", "[data-new-day]"])
+      if (root.querySelector(selector)) root.querySelector(selector).onclick = () => createDay(today()).catch(notify);
+    if (root.querySelector("[data-new-notebook]"))
+      root.querySelector("[data-new-notebook]").onclick = () => document.getElementById("library-dialog").showModal();
+    if (root.querySelector("[data-rename]")) root.querySelector("[data-rename]").onclick = () => renameNotebook(slug);
     root.querySelector("[data-save]").onclick = async () => {
       if (await flush()) await syncJournals();
     };
     root.querySelector("[data-export-entry]").onclick = async () => {
       if (await flush())
-        download(entry.readCommitted(), (record.frontmatter?.date || "journal") + ".md", "text/markdown");
+        download(entry.readCommitted(), (kind === "day" ? record.frontmatter?.date : slugWord(titleOf(record))) + ".md", "text/markdown");
     };
-    root.querySelector("[data-delete-entry]").onclick = () =>
-      deleteEntry(target, record.frontmatter?.date ? dateLabel(record.frontmatter.date) : record.frontmatter?.title || target).catch(notify);
+    root.querySelector("[data-delete-entry]").onclick = () => deleteEntry(slug).catch(notify);
     root.querySelector("[data-attach]").onclick = () => root.querySelector("[data-file]").click();
     root.querySelector("[data-file]").onchange = (e) => {
       const file = e.target.files[0];
       e.target.value = "";
-      if (file) attach(file);
+      if (file) entry.attach?.(file);
     };
     localLabel = record.dirty ? "Saved locally" : "Local copy ready";
     remoteLabel = record.conflict ? "Conflict: local draft kept" : record.dirty ? "Waiting to sync" : "Synced to vault";
     status();
     renderConflict();
-    DCC.CompletionMemories.loadDayPhotos(record.frontmatter?.date)
-      .then((photos) => {
-        if (request === loadRequest) entry?.setPhotos(photos);
-      })
-      .catch(() => {});
+    if (kind === "day")
+      DCC.CompletionMemories.loadDayPhotos(record.frontmatter?.date)
+        .then((photos) => {
+          if (request === loadRequest) entry?.setPhotos(photos);
+        })
+        .catch(() => {});
     const u = new URL(location.href);
-    u.searchParams.set("journal", target);
+    u.search = "";
+    u.searchParams.set("journal", slug);
     history.replaceState({}, "", u);
     scheduleSync();
   }
-  // One journal entry: confirm, then delete the vault note and this device's copy.
-  async function deleteEntry(slug, label) {
+  // One journal: confirm, then delete the vault note and this device's copy.
+  async function deleteEntry(slug) {
+    const record = entries.find((n) => n.slug === slug) || active;
+    if (!record) return;
+    const kind = kindOf(record);
+    const name = kind === "day" ? `the journal entry for ${headingOf(record)}` : `“${titleOf(record)}”`;
     const dialog = document.getElementById("library-delete-dialog");
     const confirm = dialog.querySelector("[data-confirm]");
-    dialog.querySelector("h2").textContent = "Delete journal entry?";
+    dialog.querySelector("h2").textContent = kind === "notebook" ? "Delete notebook?" : "Delete journal entry?";
     dialog.querySelector("[data-message]").textContent =
-      `Delete the journal entry for ${label}? Its writing and drawings are removed from this device and from your vault. ` +
+      `Delete ${name}? Its writing and drawings are removed from this device and from your vault. ` +
       "Photos and attachments stay in the vault. This cannot be undone.";
     dialog.querySelector("[data-error]").textContent = "";
     confirm.disabled = false;
@@ -628,7 +659,7 @@
       confirm.disabled = true;
       try {
         if (isBusy()) throw new Error("Finish the current drawing or upload first");
-        if (!navigator.onLine) throw new Error("You're offline. Connect to delete this entry everywhere.");
+        if (!navigator.onLine) throw new Error("You're offline. Connect to delete this everywhere.");
         // Settle pending local saves and any in-flight sync first, so neither can
         // write the entry back after it is deleted.
         if (!(await flush())) throw new Error("Could not settle local changes. Try again");
@@ -640,18 +671,17 @@
           throw new Error(data.error || `Could not delete the vault copy (${res.status})`);
         }
         await drafts.remove(slug);
-        entry?.destroy();
-        entry = null;
-        active = null;
-        version = savedVersion = 0;
+        const wasOpen = active?.slug === slug;
+        if (wasOpen) closeEntry();
         dialog.close();
-        DCC.toast(`Deleted the journal entry for ${label}`);
+        DCC.toast(`Deleted ${name}`);
         await refresh();
-        if (journals.length) await openJournals(journals[0].slug);
+        const next = kind === "notebook" ? null : ofKind(kind)[0]?.slug;
+        if (wasOpen && next) await openEntry(next, kind);
         else await shelf();
         scheduleSync();
       } catch (error) {
-        dialog.querySelector("[data-error]").textContent = error.message || "Could not delete this entry";
+        dialog.querySelector("[data-error]").textContent = error.message || "Could not delete this";
         confirm.disabled = false;
       }
     };
@@ -678,7 +708,31 @@
         });
     }
     await refresh();
-    await openJournals(record.slug);
+    await openEntry(record.slug, "day");
+  }
+  // A notebook made offline picks its own address and is created on next sync.
+  async function createNotebook(title) {
+    if (!(await flush())) return;
+    let record;
+    if (navigator.onLine) {
+      const made = await api("/api/vault/journal", json("POST", { kind: "notebook", title }));
+      record = await drafts.cache(made.node);
+    } else {
+      const slug = `journal/${today().slice(0, 4)}/notebooks/${slugWord(title)}-${randomTail()}`;
+      record = await drafts.put({
+        slug,
+        frontmatter: { type: "journal", journal_kind: "notebook", title, created: today() },
+        body: "",
+        hash: null,
+        pendingCreate: true,
+        dirty: true,
+        revision: 1,
+        updated: Date.now()
+      });
+      scheduleSync(500);
+    }
+    await refresh();
+    await openEntry(record.slug, "notebook");
   }
   function renderConflict() {
     const host = root.querySelector("[data-conflict]");
@@ -759,12 +813,11 @@
       }
     };
   }
-  let notebookSync;
   let warmTimer;
   async function warmJournals() {
     clearTimeout(warmTimer);
     if (blocked || !navigator.onLine || !drafts) return;
-    for (const note of journals) {
+    for (const note of entries) {
       if (isBusy()) {
         warmTimer = setTimeout(warmJournals, 4000);
         return;
@@ -778,9 +831,32 @@
       }
     }
   }
+  // Retired Mycelium Ink: move this device's notebooks into the Library, and
+  // count the ones that are only in the vault. Both are one-time steps.
+  async function convertOldInk() {
+    if (!navigator.onLine || blocked || !window.InkMigration) return;
+    try {
+      const results = await InkMigration.run({
+        owner,
+        normalizePaper: InkStrokes.normalizePaper,
+        create: (payload) => api("/api/vault/journal", json("POST", { kind: "notebook", ...payload }))
+      });
+      const made = results.filter((r) => r.created).length, failed = results.filter((r) => r.error).length;
+      if (made || failed) {
+        DCC.toast(`Moved ${made} Ink ${made === 1 ? "notebook" : "notebooks"} into the Library${failed ? `. ${failed} could not move; they are still on this device` : ""}`);
+        await refresh();
+        if (!active) paintShelf();
+      }
+      const dry = await api("/api/vault/journal-ink-convert", json("POST", { dryRun: true }));
+      vaultOnlyInk = dry.converted.length;
+      if (!active) paintConvert();
+    } catch (error) {
+      notify(error);
+    }
+  }
   async function boot() {
     try {
-      const key = "mycelium-ink-owner";
+      const key = "dcc-library-owner";
       try {
         const me = await api("/api/me");
         owner = String(me.workspaceId || (me.userId ? `user-${me.userId}` : ""));
@@ -788,50 +864,27 @@
         localStorage.setItem(key, owner);
       } catch (error) {
         if (error.status) throw error;
-        owner = localStorage.getItem(key);
+        owner = localStorage.getItem(key) || localStorage.getItem("mycelium-ink-owner");
         if (!owner) throw error;
       }
-      InkStore.configureOwner(owner);
-      await InkStore.open();
       drafts = JournalDrafts.create(owner);
       await drafts.list();
-      notebookSync = InkSync.create({
-        store: InkStore,
-        strokes: InkStrokes,
-        isBusy,
-        onStatus: (s) => {
-          if (!active && !frame) {
-            remoteLabel =
-              s.state === "clean"
-                ? "Synced to vault"
-                : s.state === "error"
-                  ? s.message || "Offline"
-                  : "Syncing notebooks";
-            status();
-          }
-        }
-      });
-      notebookSync.start();
       await refresh();
       localLabel = "Local Library ready";
       remoteLabel = navigator.onLine ? "Vault connected" : "Offline";
-      const url = new URL(location.href),
-        requestedJournal = url.searchParams.get("journal"),
-        requestedBook = url.searchParams.get("notebook");
-      if (requestedJournal && requestedJournal.startsWith("journal/")) await openJournals(requestedJournal);
-      else if (requestedBook && notebooks.some((n) => n.id === requestedBook)) await openNotebook(requestedBook);
+      const requested = new URL(location.href).searchParams.get("journal");
+      if (requested && JournalSurface.isJournalSlug(requested)) await openEntry(requested);
       else await shelf();
       const dialog = document.getElementById("library-dialog");
       dialog.querySelector("[data-cancel]").onclick = () => dialog.close();
       dialog.querySelector("form").onsubmit = async (event) => {
         event.preventDefault();
         try {
-          const title = dialog.querySelector("input").value.trim();
+          const title = dialog.querySelector("input").value.replace(/\s+/g, " ").trim().slice(0, 120);
           if (!title) return;
-          const nb = await InkStore.createNotebook(title, "slate");
           dialog.close();
-          await refresh();
-          await openNotebook(nb.id);
+          dialog.querySelector("input").value = "";
+          await createNotebook(title);
         } catch (error) {
           notify(error);
         }
@@ -839,8 +892,12 @@
       scheduleSync(1000);
       // Warm only this account's journal sources, while no pen owns input.
       warmTimer = setTimeout(warmJournals, 8000);
+      setTimeout(convertOldInk, 2000);
       if ("serviceWorker" in navigator) {
-        const registration = await navigator.serviceWorker.register("/ink-sw.js");
+        // The retired Ink worker shared this scope. Remove it on every device.
+        for (const old of await navigator.serviceWorker.getRegistrations().catch(() => []))
+          if (old.active?.scriptURL?.endsWith("/ink-sw.js") || old.waiting?.scriptURL?.endsWith("/ink-sw.js")) await old.unregister();
+        const registration = await navigator.serviceWorker.register("/library-sw.js");
         const offer = () => {
           if (!registration.waiting) return;
           const update = document.createElement("button");
@@ -863,13 +920,6 @@
       root.innerHTML = `<div class="lr-empty"><h1>Library could not open</h1><p>${esc(error.message)}</p><a class="lr-button" href="/">Return to DCC</a></div>`;
     }
   }
-  window.addEventListener("message", (event) => {
-    if (event.origin !== location.origin || event.source !== frame?.contentWindow) return;
-    if (event.data?.type === "dcc-library:back")
-      shelf()
-        .then(() => notebookSync.nudge())
-        .catch(notify);
-  });
   window.addEventListener("online", () => {
     blocked = false;
     retry = 0;
@@ -882,7 +932,7 @@
   });
   window.addEventListener("pagehide", () => flush());
   window.addEventListener("beforeunload", (event) => {
-    if ((active && version !== savedVersion) || localFailure || attaching || frame?.contentWindow?.InkApp?.isDirty()) {
+    if ((active && version !== savedVersion) || localFailure || attaching) {
       event.preventDefault();
       event.returnValue = "";
     }

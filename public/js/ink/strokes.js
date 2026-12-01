@@ -1,4 +1,5 @@
-// Mycelium Ink — the stroke format and how it draws.
+// Journal pen engine — the stroke format and how it draws. (Started life in
+// the retired Mycelium Ink app; every journal sketchbook uses it now.)
 //
 // This file is the durable artifact of the whole project. A page is a list of
 // strokes, and this is the ONE place that defines what a stroke is and how it
@@ -289,7 +290,7 @@
     ctx.restore();
   }
 
-  // Shared by Mycelium Ink and the journal. Keep the source canvas synchronized:
+  // Shared by every journal sketchbook. Keep the source canvas synchronized:
   // rapid copy/clear cycles can expose stale pixels with desynchronized buffers.
   function createLiveRenderer(live, prefix) {
     const ctx = live.getContext("2d"), prefixCtx = prefix.getContext("2d");

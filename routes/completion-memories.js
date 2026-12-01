@@ -17,6 +17,11 @@ CREATE INDEX IF NOT EXISTS idx_completion_memories_owner
   ON completion_memories (workspace_id, user_id, completed_on DESC);
 `;
 
+// A task journal uses the same format as every journal: text plus drawing
+// pages. Accounts without the personal vault keep it here, so the cap allows a
+// few drawing pages while keeping database growth bounded.
+const REFLECTION_MAX = 1000000;
+
 function mount(app, { pool }) {
   const base = "/api/completion-memories";
   function route(run, write = false) {
@@ -52,7 +57,7 @@ function mount(app, { pool }) {
     if (typeof blockId !== "string" || blockId.length > 255 ||
         typeof revision !== "string" || revision.length > 64 ||
         [reflection, photo, remove, moment].filter(value => value !== undefined).length !== 1) throw fail("Invalid memory update");
-    if (reflection !== undefined && (typeof reflection !== "string" || reflection.length > 10000)) throw fail("Reflection is too long");
+    if (reflection !== undefined && (typeof reflection !== "string" || reflection.length > REFLECTION_MAX)) throw fail("This task journal is too large. Remove a drawing page and try again");
     if (photo !== undefined && (!photo || typeof photo.id !== "string" || !UUID.test(photo.id) ||
         typeof photo.deviceId !== "string" || !UUID.test(photo.deviceId) ||
         typeof photo.deviceName !== "string" || !photo.deviceName.trim() || photo.deviceName.length > 80)) throw fail("Invalid photo details");

@@ -556,3 +556,71 @@
     padding: 4px 10px;
   }
 }
+
+/* Send pages: move or copy pages to another journal. */
+.jsk-send {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(40rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  height: fit-content;
+  max-height: 90dvh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl, 16px);
+  padding: var(--sp-5, 20px);
+  background: var(--surface-overlay, var(--surface-raised));
+  color: var(--ink);
+  box-shadow: var(--shadow-2);
+  font-family: var(--font-sans, inherit);
+}
+.jsk-send::backdrop { background: var(--surface-scrim, rgba(0, 0, 0, 0.5)); }
+.jsk-send h2 { margin: 0 0 12px; font-size: 18px; }
+.jsk-send-form { display: grid; gap: 14px; }
+.jsk-send fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0; min-width: 0; }
+.jsk-send legend { padding: 0 6px; font-size: 12px; color: var(--ink-muted); display: flex; gap: 10px; align-items: center; }
+.jsk-send-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 10px; max-height: 40dvh; overflow: auto; }
+.jsk-send-page { display: grid; gap: 4px; justify-items: center; font-size: 12px; cursor: pointer; position: relative; }
+.jsk-send-page input { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; }
+.jsk-send-page canvas { width: 100%; height: auto; aspect-ratio: 5 / 6; border-radius: 6px; background: #fffdf7; border: 2px solid transparent; }
+.jsk-send-page:has(input:checked) canvas { border-color: var(--brand, #3b82f6); }
+.jsk-send-choice { display: flex; gap: 18px; flex-wrap: wrap; }
+.jsk-send-choice label, .jsk-send-target, .jsk-send-new { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
+.jsk-send [hidden] { display: none !important; }
+.jsk-send-target select, .jsk-send-new input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-base, transparent); color: var(--ink); font: inherit; }
+.jsk-send-status { min-height: 1.2em; margin: 0; font-size: 13px; color: var(--ink-muted); }
+.jsk-send-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.jsk-send button { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; background: var(--surface-raised); color: var(--ink); font: inherit; cursor: pointer; }
+.jsk-send [data-send-go] { background: var(--brand, #3b82f6); border-color: var(--brand, #3b82f6); color: #fff; }
+.jsk-send [data-send-go]:disabled { opacity: 0.6; cursor: wait; }
+
+/* Autosave state in the full-screen bar: small and calm, never a pop-up. */
+.jsk-save-state { flex: 0 0 auto; width: 5.2em; text-align: right; font-size: 12px; color: var(--ink-muted); white-space: nowrap; overflow: hidden; align-self: center; padding: 0 4px; }
+@media (max-width: 600px) { .jsk-save-state { width: 4.6em; font-size: 11px; } }
+.jsk-save-state[data-state="saved"] { color: var(--success, #3f8f5a); }
+.jsk-save-state[data-state="error"] { color: var(--danger, #c2413b); font-weight: 600; }
+.journal-sketchbook:not(.is-fullscreen) .jsk-save-state { display: none; }
+
+/* Pull past the end of the page: a calm hint, then "Release for …". */
+.journal-sketchbook .jsk-pull { display: none; }
+.journal-sketchbook.is-fullscreen .jsk-pull:not([hidden]) {
+  display: block;
+  position: fixed;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%) scale(calc(0.9 + 0.1 * var(--pull, 0)));
+  opacity: calc(0.4 + 0.6 * var(--pull, 0));
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--surface-overlay, #1d2a3d);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.journal-sketchbook.is-fullscreen .jsk-pull[data-edge="bottom"] { bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.journal-sketchbook.is-fullscreen .jsk-pull[data-edge="top"] { top: calc(72px + env(safe-area-inset-top, 0px)); }
+.journal-sketchbook.is-fullscreen .jsk-pull[data-ready="true"] { background: var(--brand, #3b82f6); border-color: var(--brand, #3b82f6); color: #fff; }

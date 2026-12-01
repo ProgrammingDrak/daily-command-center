@@ -1,5 +1,8 @@
 # Ink implements and paper library
 
+> **Historical.** The standalone Ink app this describes was retired; its brushes and
+> paper library live on in the journal sketchbook. See [library-journal.md](library-journal.md).
+
 This extends the existing Railway `/ink` application, based on upstream main
 `fd853b7df7f6dde255d3364315f9018adbeaee60`. It keeps `InkCanvas` and `InkStrokes`
 as the canonical drawing implementation. It does not revive the standalone

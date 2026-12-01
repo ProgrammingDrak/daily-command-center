@@ -338,42 +338,41 @@
 
   function detail(initial) {
     const view = dialog(initial.title);
-    let entry = initial;
+    let entry = initial, journal = null;
+    // Photos re-render after each change; the journal below them stays mounted.
+    const top = node("div");
+    const cover = node("div", "", "memory-story-cover");
+    const story = node("div", "", "memory-inline-story vault-ed-preview vault-ed-journal-surface");
+    const tools = node("div", "", "vault-ed-bodybar vault-ed-formatbar");
+    const journalStatus = node("p", "", "memory-status");
+    journalStatus.setAttribute("role", "status");
+    const saveJournal = button("Save journal", () => journal?.saveNow().catch(() => {}), true);
+    saveJournal.disabled = true;
+    view.body.append(top, node("h3", "Task journal"), tools, cover, story, saveJournal, journalStatus);
+    view.element.addEventListener("close", () => journal?.destroy(), { once: true });
     async function render(saved) {
       entry = saved;
       const photos = node("div", "", "memory-grid");
-      const reflection = node("textarea");
-      reflection.defaultValue = entry.reflection || "";
-      reflection.placeholder = "What did I think of doing this task?";
-      reflection.setAttribute("aria-label", "Reflection");
-      reflection.maxLength = 10000;
-      const submit = button("Save reflection", async () => {
-        submit.disabled = true;
-        reflection.disabled = true;
-        try {
-          entry = await save(entry, { reflection: reflection.value });
-          reflection.defaultValue = entry.reflection;
-          view.status.textContent = "Reflection saved.";
-        } catch (error) { view.status.textContent = error.message; }
-        finally { submit.disabled = false; reflection.disabled = false; }
-      }, true);
-      const previous = view.body.querySelector("textarea");
-      if (previous && previous.value !== previous.defaultValue) reflection.value = previous.value;
-      view.clear(view.body);
-      view.body.append(
+      view.clear(top);
+      top.append(
         node("p", "Completed · " + String(entry.completed_on || "").slice(0, 10), "memory-completed"),
         node("h3", "Photos"), photos,
         button("Add photos", () => upload(() => entry, render)),
-        node("h3", "Reflection"), reflection, submit
       );
       for (const photo of entry.photos || []) {
         photos.append(await tile(view, photo, copy => photoViewer(entry, photo, copy, render)));
       }
     }
     view.status.textContent = "Loading task…";
-    list().then(rows => {
+    list().then(async rows => {
       view.status.textContent = "";
-      return render(rows.find(row => row.block_id === initial.block_id && row.revision === initial.revision) || initial);
+      const current = rows.find(row => row.block_id === initial.block_id && row.revision === initial.revision) || initial;
+      await render(current);
+      const getRow = () => entry;
+      getRow.set = (saved) => { entry = saved; };
+      journal = await mountTaskJournal({ cover, story, tools, status: journalStatus, blockId: initial.block_id, title: initial.title, readOnly: false, row: getRow });
+      if (!view.element.open) journal.destroy();
+      saveJournal.disabled = false;
     }).catch(error => { view.status.textContent = error.message; });
   }
 
@@ -476,7 +475,9 @@
     return details;
   }
 
-  function mountJournalEntry(cover, prev, initial, { readOnly = false, onAttachment, onNotebookImage, notebook = false, initialPage = 0, onChange = () => {}, onSketchMinimize } = {}) {
+  // The one journal editor. Call it through JournalSurface.mount, which fixes the
+  // options every journal shares.
+  function mountJournalEntry(cover, prev, initial, { readOnly = false, onAttachment, onNotebookImage, notebook = false, initialPage = 0, onChange = () => {}, onSketchMinimize, pageTransfer = null } = {}) {
     let photos = [], dirty = false, cleanup;
     const ink = notebook ? window.JournalNotebook.unpack(initial) : null;
     if (ink) initial = ink.text;
@@ -575,11 +576,13 @@
     if (ink) {
       const paper = node("section");
       prev.after(paper);
-      book = window.JournalNotebook.mount(paper, ink.pages, { readOnly, templates: ink.templates, objects: ink.objects, papers: ink.papers, initialPage, onAttachImage: onNotebookImage, onChange, onMinimize: onSketchMinimize });
+      book = window.JournalNotebook.mount(paper, ink.pages, { readOnly, templates: ink.templates, objects: ink.objects, papers: ink.papers, initialPage, onAttachImage: onNotebookImage, onChange, onMinimize: onSketchMinimize, pageTransfer });
     }
     return {
       read, insert, mountFormatting,
       isBusy: () => book?.isBusy() || false,
+      // Save state shown in the sketchbook (quietly, in its full-screen bar).
+      saveState: (state, text) => book?.setSaveState?.(state, text),
       readCommitted: () => book ? window.JournalNotebook.pack(readText(), book.readCommitted(), book.readTemplates(), book.readObjects(), book.readPapers()) : readText(),
       setPhotos(next) {
         photos = next;
@@ -655,6 +658,102 @@
       .replace(/\u0000(\d+)\u0000/g, (match, index) => codeBlocks[Number(index)]).trim();
   }
 
+  // ── Task journals ──
+  // A task journal is a journal like every other (JournalSurface). Where it is
+  // stored depends on the account: the personal vault's owner keeps it as a
+  // vault note (journal/YYYY/tasks/<block id>), so its pages can move to and from
+  // Library notebooks. Other accounts keep it in completion_memories.reflection.
+  // The first save of a vault task journal carries over the old reflection text.
+  let personalVault;
+  const hasPersonalVault = () =>
+    (personalVault ||= fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
+      .then(res => res.ok ? res.json() : {})
+      .then(me => me.personalVault === true)
+      .catch(() => false));
+  const journalRequest = (url, body) => window.JournalSurface.request(url, window.JournalSurface.json("POST", body));
+  function vaultTaskStore(blockId, title, legacy) {
+    let slug = null, hash = null, frontmatter = null;
+    const nodePath = () => "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
+    return {
+      vault: true,
+      slug: () => slug,
+      async load() {
+        const found = await journalRequest("/api/vault/journal", { kind: "task", blockId, title, peek: true });
+        if (found.node) {
+          slug = found.slug;
+          hash = found.node.hash;
+          frontmatter = found.node.frontmatter;
+          return found.node.body || "";
+        }
+        return legacy || "";
+      },
+      async save(body) {
+        if (!slug) {
+          const made = await journalRequest("/api/vault/journal", { kind: "task", blockId, title, body });
+          slug = made.slug;
+          hash = made.node.hash;
+          frontmatter = made.node.frontmatter;
+          // Made on another device in the meantime: never overwrite it.
+          if (!made.created && (made.node.body || "") !== body) throw Object.assign(new Error("conflict"), { status: 409 });
+          return;
+        }
+        const saved = await window.JournalSurface.request(nodePath(), window.JournalSurface.json("PUT", {
+          frontmatter, body, expectedHash: hash, message: `task journal ${slug}`,
+        }));
+        hash = saved.hash;
+      },
+    };
+  }
+  function databaseTaskStore(getRow) {
+    return {
+      vault: false,
+      slug: () => null,
+      async load() { return getRow()?.reflection || ""; },
+      async save(body) { await getRow.set(await save(getRow(), { reflection: body })); },
+    };
+  }
+  // Mount a task journal. `row()` gives the completion-memory row that holds
+  // the reflection (and, for the database store, receives saves).
+  async function mountTaskJournal({ cover, story, tools, status, blockId, title, readOnly, row }) {
+    const store = await hasPersonalVault() && blockId
+      ? vaultTaskStore(blockId, title, row()?.reflection)
+      : databaseTaskStore(row);
+    const body = await store.load();
+    const say = (text) => { status.textContent = text; };
+    let editor;
+    const uploadToVault = store.vault ? async (file) => {
+      // A new task journal is created first, so the upload has a note to belong to.
+      if (!store.slug()) await store.save(editor.read());
+      const form = new FormData();
+      form.append("file", file, file.name);
+      form.append("slug", store.slug());
+      return window.JournalSurface.request("/api/vault/attach", { method: "POST", body: form });
+    } : undefined;
+    editor = window.JournalSurface.mount({
+      cover, text: story, format: tools, body, readOnly,
+      label: "Task journal", placeholder: "What was this task like?",
+      // Autosave (JournalSurface.AUTOSAVE): the same rule as every journal.
+      save: (markdown) => store.save(markdown),
+      onSaveState: (state, text) => say(state === "saved" ? "Journal saved." :
+        text === "Not saved: changed on another device" ? "This journal changed on another device. Your text stays here: copy it, then reopen the task." : text),
+      upload: uploadToVault,
+      onUploadError: (error) => say(error.message),
+      pageTransfer: store.vault ? window.JournalSurface.vaultPages({
+        source: () => store.slug(),
+        // Save first, so the journal exists and a move starts from saved pages.
+        async beforeSend() { if (!store.slug()) await store.save(editor.read()); else await editor.saveNow?.(); },
+      }) : null,
+    });
+    return {
+      editor,
+      async saveNow() {
+        if (editor.unsaved?.()) return editor.saveNow();
+        if (!readOnly) say("Journal saved.");
+      },
+      destroy: () => editor.destroy(),
+    };
+  }
+
   function mountTaskPhotos(host, blockId, title, readOnly) {
     const taskEntry = { block_id: blockId, revision: "task-photos", title, photos: [] };
     const gallery = node("section", "", "memory-task-gallery");
@@ -684,10 +783,6 @@
     pickerStatus.setAttribute("role", "status");
     let clearPicker;
     const story = node("div", "", "memory-inline-story vault-ed-preview vault-ed-journal-surface");
-    story.setAttribute("role", "textbox");
-    story.setAttribute("aria-label", "Task journal");
-    story.setAttribute("aria-multiline", "true");
-    story.dataset.placeholder = "What was this task like?";
     const tools = node("div", "", "vault-ed-bodybar vault-ed-formatbar");
     let moments = [];
     const insert = button("Insert photo", () => {
@@ -706,18 +801,15 @@
     });
     insert.className = "vault-ed-tab-btn";
     tools.hidden = true;
-    let editor;
+    let editor, journal;
     const journalStatus = node("p", "", "memory-status");
     journalStatus.setAttribute("role", "status");
     let journalEntry;
     const saveJournal = button("Save journal", async () => {
       saveJournal.disabled = true;
       try {
-        journalEntry = await save(journalEntry, { reflection: editor.read() });
-        journalStatus.textContent = "Journal saved.";
-      } catch (error) {
-        journalStatus.textContent = error.message;
-      } finally {
+        await journal?.saveNow();
+      } catch { /* the journal status says why */ } finally {
         if (live) {
           saveJournal.disabled = false;
         }
@@ -729,7 +821,7 @@
     const clear = () => {
       urls.forEach(url => URL.revokeObjectURL(url));
       urls.clear();
-      editor?.destroy();
+      journal?.destroy();
     };
     const view = { clear(container) {
       for (const img of container.querySelectorAll("img")) {
@@ -754,11 +846,12 @@
           journalEntry = entries.find(row => row.revision === taskEntry.revision && row.reflection)
             || entries.find(row => row.revision !== taskEntry.revision && row.reflection)
             || taskEntry;
-          editor = mountJournalEntry(cover, story, journalEntry.reflection || "", { readOnly });
-          if (!readOnly) {
-            editor.mountFormatting(tools);
-            tools.append(insert);
-          }
+          const getRow = () => journalEntry;
+          getRow.set = (saved) => { journalEntry = saved; };
+          journal = await mountTaskJournal({ cover, story, tools, status: journalStatus, blockId, title, readOnly, row: getRow });
+          if (!live) { journal.destroy(); return; }
+          editor = journal.editor;
+          if (!readOnly) tools.append(insert);
           tools.hidden = readOnly;
           saveJournal.disabled = readOnly;
         }
@@ -1004,7 +1097,7 @@
       const cover = node("div", "", "memory-story-cover");
       const story = node("div", "", "memory-inline-story");
       view.body.append(cover, story);
-      const editor = mountJournalEntry(cover, story, journal.body || "", { readOnly: true, notebook: true });
+      const editor = window.JournalSurface.mount({ cover, text: story, body: journal.body || "", readOnly: true, label: "Journal" });
       view.element.addEventListener("close", editor.destroy, { once: true });
       const date = String(journal.frontmatter.date || "").slice(0, 10);
       if (date) {

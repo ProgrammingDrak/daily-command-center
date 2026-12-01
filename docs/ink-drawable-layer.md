@@ -38,10 +38,12 @@ The `ink-v7` physical-device report above remains baseline evidence only.
 | --- | --- | --- |
 | Drawing component | [canvas.js](../public/js/ink/canvas.js) | Pointer ownership, live/committed rendering, tools, undo/redo, cancellation |
 | Portable stroke data | [strokes.js](../public/js/ink/strokes.js) | Page units, pressure, vector rendering, versioned serialization |
-| Required DOM/CSS pattern | [ink.html](../ink.html) | Canvas stacking, native gesture suppression, editable-dialog boundary |
-| Reference host | [app.js](../public/js/ink/app.js) | Notebook navigation, toolbar, debounced local saves |
-| Optional local persistence | [store.js](../public/js/ink/store.js) | Account-scoped IndexedDB, local page records |
-| Optional remote sync | [sync.js](../public/js/ink/sync.js), [render-worker.js](../public/js/ink/render-worker.js) | Idle scheduling, worker rendering, version-aware upload acknowledgements |
+| Reference host | [journal-sketchbook.js](../public/js/journal-sketchbook.js) | The journal sketchbook: pages, toolbar, page transfer, full screen |
+| Persistence | [journal-drafts.js](../public/js/journal-drafts.js) via [journal-surface.js](../public/js/journal-surface.js) | Account-scoped local drafts, vault sync with optimistic locks |
+
+The standalone Mycelium Ink app (`ink.html`, `app.js`, `store.js`, `sync.js`,
+`archive.js`, `render-worker.js`) was retired in favor of the Library journal.
+The drawing engine above is what it left behind, and every journal uses it.
 
 Only `strokes.js` and `canvas.js` are needed for an in-memory drawing surface.
 The canvas does not require DCC APIs, authentication, a notebook shelf, OCR,
@@ -209,7 +211,7 @@ are added later; the current documentation does not claim them as supported.
 Use Node 22 and the repository's installed dependencies:
 
 ```sh
-node --test ink-strokes.test.js ink-live-render.test.js ink-pointer-lift.test.js ink-sync-idle.test.js ink-render-worker.test.js ink-archive.test.js
+node --test ink-strokes.test.js ink-live-render.test.js ink-pointer-lift.test.js ink-shapes.test.js ink-library.test.js
 node scripts/verify-ink-pencil.mjs
 node scripts/verify-ink-gestures.mjs
 ```

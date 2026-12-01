@@ -179,6 +179,93 @@
           "\n-->"
       : text;
   }
+  // ── Page transfer ───────────────────────────────────────────────────────────
+  // A page moves as one unit: its strokes, paper template, paper settings and
+  // objects. Typed text belongs to its entry and never moves with a page.
+  const MAX_PAGES = 100;
+  function blankBook(book) {
+    return book.pages.length === 1 && !book.pages[0].length && !book.objects[0].length && !book.papers?.[0];
+  }
+  function pagesOf(markdown) {
+    const book = unpack(markdown);
+    return { ...book, papers: book.papers || book.pages.map(() => null) };
+  }
+  // A body that holds only the chosen pages, ready to send to another journal.
+  function selectPages(markdown, indexes) {
+    const book = pagesOf(markdown);
+    const chosen = [...new Set(indexes)].filter((n) => Number.isInteger(n) && n >= 0 && n < book.pages.length).sort((a, b) => a - b);
+    if (!chosen.length) throw new Error("Choose at least one page");
+    return pack("", chosen.map((n) => book.pages[n]), chosen.map((n) => book.templates[n]), chosen.map((n) => book.objects[n]), chosen.map((n) => book.papers[n]));
+  }
+  // Add the pages from `incoming` to the start or end of `body`. The text of
+  // `body` is kept as it is. A journal with one untouched blank page has that
+  // page replaced, so a new notebook does not start with an empty sheet.
+  function insertPages(body, incoming, position = "end") {
+    if (!["start", "end"].includes(position)) throw new Error("Position must be start or end");
+    const target = pagesOf(body);
+    const add = pagesOf(incoming);
+    if (blankBook(add)) throw new Error("Choose at least one page");
+    const base = blankBook(target) ? { pages: [], templates: [], objects: [], papers: [] } : target;
+    if (base.pages.length + add.pages.length > MAX_PAGES) throw new Error(`A journal holds up to ${MAX_PAGES} drawing pages`);
+    const join = (key) => (position === "start" ? [...add[key], ...base[key]] : [...base[key], ...add[key]]);
+    return pack(target.text, join("pages"), join("templates"), join("objects"), join("papers"));
+  }
+  // Remove pages after a move. At least one blank page always stays.
+  function removePages(body, indexes) {
+    const book = pagesOf(body);
+    const drop = new Set(indexes);
+    const keep = book.pages.map((_, n) => n).filter((n) => !drop.has(n));
+    if (!keep.length) return pack(book.text, [[]], ["dotted"], [[]], [null]);
+    return pack(book.text, keep.map((n) => book.pages[n]), keep.map((n) => book.templates[n]), keep.map((n) => book.objects[n]), keep.map((n) => book.papers[n]));
+  }
+
+  // ── Old Mycelium Ink pages ──────────────────────────────────────────────────
+  // Ink pages were { v:1, w, h, strokes:[{ tool, color, size, pts:[x,y,p,…], style? }], paper? }
+  // at 1275×1650. Journal pages are 1000×1200, so a page scales down uniformly to
+  // fit and keeps its aspect. `normalizePaper` comes from InkStrokes (paper
+  // settings use the same ids in both formats).
+  function fromInkPages(inkPages, normalizePaper) {
+    const list = (inkPages || []).slice(0, MAX_PAGES);
+    if (!list.length) return { pages: [[]], templates: ["dotted"], objects: [[]], papers: [null] };
+    const pages = [], templates = [], objects = [], papers = [];
+    for (const raw of list) {
+      const page = typeof raw === "string" ? (raw ? JSON.parse(raw) : null) : raw;
+      const w = Number(page?.w) > 0 ? Number(page.w) : 1275;
+      const h = Number(page?.h) > 0 ? Number(page.h) : 1650;
+      const scale = Math.min(WIDTH / w, HEIGHT / h);
+      const round = (n) => Math.round(n * scale * 100) / 100;
+      const strokes = [];
+      for (const stroke of page?.strokes || []) {
+        const pts = Array.isArray(stroke?.pts) ? stroke.pts : [];
+        const points = [];
+        for (let k = 0; k + 2 < pts.length; k += 3) {
+          const [x, y, p] = [Number(pts[k]), Number(pts[k + 1]), Number(pts[k + 2])];
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          points.push([round(x), round(y), Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0.5]);
+        }
+        if (!points.length || !/^#[a-f0-9]{6}$/i.test(stroke.color || "")) continue;
+        const size = Math.max(0.6, Math.min(128, Math.round((Number(stroke.size) || 2.5) * scale * 100) / 100));
+        const angle = Number(stroke.style?.angle);
+        strokes.push({
+          color: stroke.color,
+          size,
+          tool: WRITING_TOOLS.includes(stroke.tool) ? stroke.tool : "pen",
+          points,
+          ...(stroke.style && Number.isFinite(angle) ? { style: { v: 2, angle: Math.max(0, Math.min(170, angle)) } } : {})
+        });
+      }
+      pages.push(strokes);
+      templates.push("blank");
+      objects.push([]);
+      papers.push(page?.paper && normalizePaper ? normalizePaper(page.paper) : null);
+    }
+    return { pages, templates, objects, papers };
+  }
+  function packInk(text, inkPages, normalizePaper) {
+    const book = fromInkPages(inkPages, normalizePaper);
+    return pack(text, book.pages, book.templates, book.objects, book.papers);
+  }
+
   // Patterns share the ink's document coordinates, so lines stay aligned with
   // handwriting when the notebook resizes or a neighboring page is previewed.
   function drawPaper(context, template) {
@@ -256,5 +343,5 @@
     if (!window.JournalSketchbook) throw new Error("Journal sketchbook tools are unavailable. Reload DCC and retry.");
     return window.JournalSketchbook.mount(host, pages, options);
   }
-  return { PAPER_TYPES, drawPaper, drawLegacy: drawStrokes, unpack, pack, mount };
+  return { PAPER_TYPES, MAX_PAGES, drawPaper, drawLegacy: drawStrokes, unpack, pack, mount, selectPages, insertPages, removePages, fromInkPages, packInk };
 });
