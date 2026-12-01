@@ -616,3 +616,19 @@ body.vault-journal-dock-right .vault-journal-hotbar-zone{display:flex}
 .vault-ed-journal-surface:empty::before { content: attr(data-placeholder); color: var(--text-muted); pointer-events: none; }
 .vault-ed-journal-surface:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .vault-ed-body[hidden] { display: none; }
+
+/* Touch screens (iPad): no hover, and the status bar sits over the top edge.
+   The journal controls hide behind a visible pull handle below the status
+   bar: drag it down (or tap it) to show them; they hide again when you go back
+   to the page. The minimized-journal pill also stays below the status bar. */
+#vault-journal-restore{top:env(safe-area-inset-top,0px)}
+.vault-journal-hotbar-zone{top:env(safe-area-inset-top,0px)}
+@media (hover:none){
+  .vault-journal-hotbar-zone,
+  .vault-journal-hotbar-zone:hover{transform:translateY(calc(-100% + 30px));margin-bottom:-42px}
+  .vault-journal-hotbar-zone:focus-within,.vault-journal-hotbar-zone.pinned{transform:translateY(0)}
+  .vault-journal-hotbar-zone:not(.pinned):not(:focus-within) .vault-journal-hotbar{visibility:hidden}
+  .vault-journal-sensor{height:30px;flex:0 0 30px;display:flex;align-items:center;justify-content:center;background:transparent;touch-action:none}
+  .vault-journal-sensor::after{content:"";width:48px;height:5px;border-radius:3px;background:var(--text-muted,#94a3b8);opacity:.75}
+  .vault-journal-hotbar-zone.pinned .vault-journal-sensor::after{opacity:.4}
+}
