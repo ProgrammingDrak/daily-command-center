@@ -344,7 +344,9 @@
 .jsk-overlay .dcc-overlay-body {
   display: flex;
   flex-direction: column;
-  padding: 0;
+  /* As a Home Screen app, DCC draws under the iPad status bar. Keep the
+     full-screen bar (Minimize, pages) below it, where it can be tapped. */
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
   overflow: hidden;
 }
 .journal-sketchbook.is-fullscreen {
@@ -453,8 +455,8 @@
   display: flex;
   gap: 6px;
   position: fixed;
-  top: 10px;
-  right: 12px;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   z-index: 3;
 }
 .journal-sketchbook.is-fullscreen .jsk-fs-float button {

@@ -114,7 +114,8 @@
     });
   }
   function unpack(source) {
-    // A note read back from disk can carry a trailing newline after the block.
+    // A note read back from the vault ends with a newline after the block.
+    // Without this, drawings vanish and the block shows up as text.
     const markdown = /\n-->\s+$/.test(source) ? source.replace(/\s+$/, "") : source;
     const start = markdown.lastIndexOf(MARKER);
     if (start < 0 || !markdown.endsWith("\n-->"))
