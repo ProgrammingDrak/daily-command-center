@@ -39,9 +39,10 @@ test("paper and nib corruption is refused before a journal drawing is imported",
   };
   assert.throws(() => J.unpack("\n\n<!-- dcc-journal-ink:v1\n" + JSON.stringify(raw) + "\n-->"), /nib/);
 });
-test("Library preserves the existing administrator boundary", () => {
+test("Library is open to each signed-in account; old Ink addresses stay admin-only", () => {
   const server = fs.readFileSync("server.js", "utf8");
-  assert.match(server, /app\.get\(\["\/library", "\/library\.html"\], requireAdmin,/);
+  assert.match(server, /app\.get\(\["\/library", "\/library\.html"\], \(_req, res\) =>/);
+  assert.match(server, /\["\/ink", "\/ink\.html", "\/library\/notebook"\], requireAdmin,/);
   assert.match(server, /res\.redirect\(302, "\/library"\)/);
 });
 test("production Library never loads the prototype entry point or sample fixture", () => {

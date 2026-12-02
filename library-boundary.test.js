@@ -1,6 +1,6 @@
 "use strict";
-// The Library after Mycelium Ink was retired: one journal workspace, the admin
-// boundary, the shell cache, and the shared pen engine.
+// The Library after Mycelium Ink was retired: one journal workspace, the
+// account boundary, the shell cache, and the shared pen engine.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -15,9 +15,11 @@ const WORKSPACE = read("public/js/library-workspace.js");
 const WORKER = read("library-sw.js");
 const OLD_WORKER = read("ink-sw.js");
 
-test("the Library and the retired Ink addresses stay behind the admin boundary", () => {
+test("the retired Ink addresses stay behind the admin boundary; the Library is for each signed-in account", () => {
   assert.match(SERVER, /app\.get\(\["\/ink", "\/ink\.html", "\/library\/notebook"\], requireAdmin, \(_req, res\) => \{ res\.redirect\(302, "\/library"\); \}\);/);
-  assert.match(SERVER, /app\.get\(\["\/library", "\/library\.html"\], requireAdmin,/);
+  // The page has no journal data. Each account reaches only its own sync target.
+  assert.match(SERVER, /app\.get\(\["\/library", "\/library\.html"\], \(_req, res\) =>/);
+  assert.match(read("routes/vault.js"), /Personal vault access required/);
   assert.doesNotMatch(SERVER, /ink\.html"\)\)/, "no route serves the old Ink shell");
 });
 
@@ -36,10 +38,11 @@ test("every Library book opens in the one journal workspace", () => {
   assert.match(WORKSPACE, /JournalSurface\.mount\(/);
   assert.match(WORKSPACE, /if \(id === "journals"\) return openEntry\(/);
   assert.match(WORKSPACE, /return openEntry\(id, "notebook"\);/);
-  // A new notebook is a vault journal note, online or offline.
-  assert.match(WORKSPACE, /api\("\/api\/vault\/journal", json\("POST", \{ kind: "notebook", title \}\)\)/);
+  // A new notebook is a journal note in the account's sync target, online or offline.
+  assert.match(WORKSPACE, /const made = await target\.createNotebook\(\{ title \}\);/);
+  assert.match(read("public/js/journal-targets.js"), /createNotebook: \(payload\) => send\(`\$\{def\.base\}\/journal`, "POST", \{ kind: "notebook", \.\.\.payload \}\)/);
   assert.match(WORKSPACE, /journal\/\$\{today\(\)\.slice\(0, 4\)\}\/notebooks\//);
-  for (const script of ["journal-surface.js", "journal-drafts.js", "journal-sketchbook.js", "ink-migration.js"]) assert.match(LIBRARY, new RegExp(script.replace(".", "\\.")));
+  for (const script of ["journal-surface.js", "journal-drafts.js", "journal-targets.js", "journal-sketchbook.js", "ink-migration.js"]) assert.match(LIBRARY, new RegExp(script.replace(".", "\\.")));
 });
 
 test("every journal surface mounts through JournalSurface", () => {

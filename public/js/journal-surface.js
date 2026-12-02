@@ -199,10 +199,17 @@
   //   beforeSend(slug)  settle local copies of the target first (optional)
   //   afterSend(result) refresh local copies after the write (optional)
   //   afterCreate(res)  a new notebook was made from the dialog (optional)
-  function vaultPages({ source = () => null, beforeSend, afterSend, afterCreate } = {}) {
+  //   remote            a sync target from JournalTargets (optional; the
+  //                     personal vault is used when this is left out)
+  function vaultPages({ source = () => null, beforeSend, afterSend, afterCreate, remote } = {}) {
+    const io = remote || {
+      list: () => request("/api/vault/nodes?type=journal"),
+      createNotebook: (payload) => request("/api/vault/journal", json("POST", { kind: "notebook", ...payload })),
+      sendPages: (payload) => request("/api/vault/journal-pages", json("POST", payload))
+    };
     return {
       async targets() {
-        const nodes = await request("/api/vault/nodes?type=journal");
+        const nodes = await io.list();
         if (!Array.isArray(nodes)) throw new Error("Journal list unavailable");
         const from = source();
         const list = nodes
@@ -216,13 +223,13 @@
       },
       async createNotebook(title) {
         if (!title) throw new Error("Name the new notebook.");
-        const result = await request("/api/vault/journal", json("POST", { kind: "notebook", title }));
+        const result = await io.createNotebook({ title });
         await afterCreate?.(result);
         return { slug: result.slug, title: result.node.frontmatter.title };
       },
       async send({ target, pages, position, mode, count }) {
         await beforeSend?.(target);
-        const result = await request("/api/vault/journal-pages", json("POST", { target, pages, position }));
+        const result = await io.sendPages({ target, pages, position });
         await afterSend?.(result, { mode, count });
         return result;
       }

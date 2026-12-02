@@ -16,17 +16,32 @@ module.exports = function mountLibraryReview(app, root) {
       ];
     })
   );
-  const options = { delayMs: 0, nextStatus: 0, writes: 0, owner: "library-review-owner" };
+  const options = { delayMs: 0, nextStatus: 0, writes: 0, owner: "library-review-owner", personalVault: true };
+  // An account without the personal vault uses the real DCC Cloud routes with
+  // an in-memory store. The vault routes refuse it, as in production.
+  const cloud = require(path.join(root, "journal-vault-store.js"));
+  let cloudStore = cloud.createMemoryStore();
+  const cloudProxy = new Proxy({}, { get: (_target, name) => (...args) => cloudStore[name](...args) });
+  app.use("/api/journal-vault", (req, _res, next) => {
+    req.session = { userId: 1, username: "review" };
+    req.workspaceId = options.owner;
+    next();
+  });
+  require(path.join(root, "routes/journal-vault.js"))(app, { journalVaultStore: cloudProxy, isAdminSession: () => options.personalVault });
+  app.use("/api/vault", (_req, res, next) =>
+    options.personalVault ? next() : res.status(403).json({ error: "Personal vault access required" })
+  );
   const initialNotes = JSON.stringify([...notes]);
   app.post("/api/review/library/reset", (_req, res) => {
     notes.clear();
     for (const [slug, note] of JSON.parse(initialNotes)) notes.set(slug, note);
     counter = 4;
-    Object.assign(options, { delayMs: 0, nextStatus: 0, writes: 0, owner: "library-review-owner" });
+    cloudStore = cloud.createMemoryStore();
+    Object.assign(options, { delayMs: 0, nextStatus: 0, writes: 0, owner: "library-review-owner", personalVault: true });
     res.json({ ok: true });
   });
   app.get("/api/me", (_req, res) =>
-    res.json({ userId: 1, workspaceId: options.owner, username: "review", role: "admin", personalVault: true })
+    res.json({ userId: 1, workspaceId: options.owner, username: "review", role: "admin", personalVault: options.personalVault })
   );
   app.get("/api/completion-memories", (_req, res) => res.json([]));
   app.get("/api/itinerary-journal-photos", (_req, res) => res.json([]));
@@ -104,9 +119,12 @@ module.exports = function mountLibraryReview(app, root) {
     options.delayMs = Math.min(5000, Math.max(0, Number(req.body.delayMs) || 0));
     options.nextStatus = [0, 409, 503].includes(req.body.nextStatus) ? req.body.nextStatus : 0;
     if (req.body.owner) options.owner = req.body.owner;
+    if (typeof req.body.personalVault === "boolean") options.personalVault = req.body.personalVault;
     res.json(options);
   });
-  app.get("/api/review/library/state", (_req, res) => res.json({ notes: [...notes.values()], ...options }));
+  app.get("/api/review/library/state", async (_req, res) =>
+    res.json({ notes: [...notes.values()], cloudNotes: await cloudStore.list(1), cloudTarget: await cloudStore.getSyncTarget(1), ...options })
+  );
   app.get(["/ink", "/ink.html", "/library/notebook"], (_req, res) => res.redirect(302, "/library"));
   app.get(["/library", "/library.html"], (_req, res) => res.sendFile(path.join(root, "library.html")));
 };
