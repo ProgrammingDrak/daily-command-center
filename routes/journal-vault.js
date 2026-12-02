@@ -5,6 +5,7 @@
 //
 // Privacy rule: these routes use journal-vault-store only. They never touch
 // the owner's Mycelium vault. Each request is scoped by the session user.
+const multer = require("multer");
 const JournalNotebook = require("../public/js/journal-notebook");
 const cloud = require("../journal-vault-store");
 
@@ -19,8 +20,15 @@ const cleanTitle = (raw) => String(raw || "").replace(/\s+/g, " ").trim().slice(
 const slugWord = (title) =>
   String(title).toLowerCase().replace(/['"]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "untitled";
 
+// Reduced copies go to the private object storage when it is configured.
+// If it is not, they are database rows with a lower quota.
+function defaultStore(pool) {
+  const storage = require("../lib/task-attachment-storage").createStorage();
+  return cloud.createPgStore(pool, storage.configured ? { blobs: cloud.createObjectBlobs(storage) } : {});
+}
+
 module.exports = function mount(app, ctx = {}) {
-  const store = ctx.journalVaultStore || cloud.createPgStore(ctx.pool);
+  const store = ctx.journalVaultStore || defaultStore(ctx.pool);
   const today = () => (typeof ctx.getTodayStr === "function" ? ctx.getTodayStr() : new Date().toISOString().slice(0, 10));
   const randomTail = () => require("node:crypto").randomBytes(3).toString("hex");
 
@@ -53,6 +61,7 @@ module.exports = function mount(app, ctx = {}) {
       fixed,
       targets: cloud.SYNC_TARGETS,
       usage: { bytes: await store.usage(userId), quota: cloud.QUOTA_BYTES },
+      mediaUsage: { bytes: await store.mediaUsage(userId), quota: store.mediaQuota },
       noteMaxBytes: cloud.NOTE_MAX_BYTES
     };
   }
@@ -137,6 +146,63 @@ module.exports = function mount(app, ctx = {}) {
       if (out.node) return res.json({ slug: b.target, node: out.node, added });
     }
     res.status(409).json({ error: "conflict" });
+  }, { write: true }));
+
+  // Media. The full-resolution file stays on the person's devices. These routes
+  // keep the manifest, the list of devices that hold the file, and a reduced
+  // JPEG copy. They never receive the original.
+  const hashOf = (req) => {
+    const hash = String(req.params.hash || "").toLowerCase();
+    if (!cloud.HASH_RE.test(hash)) throw Object.assign(new Error("A SHA-256 hash is required"), { statusCode: 400 });
+    return hash;
+  };
+  const lowresUpload = multer({
+    storage: multer.memoryStorage(), limits: { fileSize: cloud.LOWRES_MAX_BYTES, files: 1, fields: 12, fieldSize: 1024, parts: 14 }
+  }).single("lowres");
+  const readForm = (req, res) => new Promise((resolve, reject) => lowresUpload(req, res, (error) => {
+    if (!error) return resolve();
+    const tooLarge = error.code === "LIMIT_FILE_SIZE";
+    reject(Object.assign(new Error(tooLarge ? "The reduced copy is larger than 500 KB" : "The photo form is not valid"),
+      { statusCode: tooLarge ? 413 : 400, code: tooLarge ? "lowres_too_large" : undefined }));
+  }));
+  const mediaUsage = async (userId) => ({ bytes: await store.mediaUsage(userId), quota: store.mediaQuota });
+
+  app.get(`${PREFIX}/media`, route(async (_req, res, userId) =>
+    res.json({ media: await store.listMedia(userId), usage: await mediaUsage(userId), lowresMaxBytes: cloud.LOWRES_MAX_BYTES })));
+
+  app.get(`${PREFIX}/media/:hash/manifest`, route(async (req, res, userId) => {
+    const found = await store.getMedia(userId, hashOf(req));
+    if (!found) return res.status(404).json({ error: "not found" });
+    res.json(found);
+  }));
+
+  // The reduced copy. One hash is always the same picture, so the browser can keep it.
+  app.get(`${PREFIX}/media/:hash`, route(async (req, res, userId) => {
+    const bytes = await store.readLowres(userId, hashOf(req));
+    if (!bytes) return res.status(404).json({ error: "not found" });
+    res.set({
+      "Content-Type": "image/jpeg", "Cache-Control": "private, max-age=31536000, immutable",
+      "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Disposition": "inline"
+    });
+    res.send(bytes);
+  }));
+
+  // Add or refresh a manifest. `lowres` is optional: a second device that
+  // already holds the file sends only its device id.
+  app.put(`${PREFIX}/media/:hash`, route(async (req, res, userId) => {
+    const hash = hashOf(req);
+    await readForm(req, res);
+    const b = req.body || {};
+    const device = b.deviceId ? { id: b.deviceId, label: b.deviceLabel } : null;
+    const media = await store.putMedia(userId,
+      { hash, name: b.name, mime: b.mime, bytes: b.bytes, width: b.width, height: b.height }, req.file?.buffer || null, device);
+    res.json({ media, usage: await mediaUsage(userId) });
+  }, { write: true }));
+
+  app.delete(`${PREFIX}/media/:hash/holders/:device`, route(async (req, res, userId) => {
+    if (!cloud.DEVICE_RE.test(String(req.params.device || ""))) return res.status(400).json({ error: "A device id is required" });
+    if (!(await store.removeHolder(userId, hashOf(req), req.params.device))) return res.status(404).json({ error: "not found" });
+    res.json(await store.getMedia(userId, hashOf(req)));
   }, { write: true }));
 };
 module.exports.PREFIX = PREFIX;

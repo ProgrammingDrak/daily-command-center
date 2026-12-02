@@ -58,11 +58,11 @@
     },
     cloud: {
       id: "cloud", remote: true, noun: "DCC Cloud", name: "DCC Cloud", base: "/api/journal-vault",
-      listUrl: "/api/journal-vault/nodes", headers: { "X-DCC-Journal": "1" }, attach: false, oldInk: false,
+      listUrl: "/api/journal-vault/nodes", headers: { "X-DCC-Journal": "1" }, attach: "device", oldInk: false,
       about: "A second copy in your DCC account. Text and drawings sync between your devices."
     },
     device: {
-      id: "device", remote: false, noun: "this device", name: "This device only", attach: false, oldInk: false,
+      id: "device", remote: false, noun: "this device", name: "This device only", attach: "device", oldInk: false,
       about: "No second copy. If you lose this device or clear the browser data, the journals are lost."
     }
   };

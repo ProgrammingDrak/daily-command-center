@@ -6,6 +6,9 @@
   const W = 1000,
     H = 1200;
   let sequence = 0;
+  // The address of a photo. Accounts without the vault keep photos on the
+  // device, and journal-media.js gives the address. The vault is the default.
+  const mediaSrc = (hash) => window.DCCJournalMedia?.src?.(hash) || "/api/vault/media/" + hash + "?variant=auto";
   // The paper a fresh journal starts on is an account preference
   // (/api/journal/preferences), fetched once per page load and shared by every
   // sketchbook so it follows the user across browsers and devices.
@@ -962,7 +965,7 @@
                 if (!disposed) paint();
               };
               image.onerror = () => status("An image could not be loaded. Your saved reference is preserved.");
-              image.src = "/api/vault/media/" + match[1] + "?variant=auto";
+              image.src = mediaSrc(match[1]);
             }
             if (image.complete && image.naturalWidth) context.drawImage(image, object.x, object.y, object.w, object.h);
           }
@@ -1648,7 +1651,7 @@
           status("Tap on the paper to place the image.");
         };
         image.onerror = () => status("The uploaded image could not be displayed. Please retry.");
-        image.src = "/api/vault/media/" + attachment.ref.slice(13) + "?variant=auto";
+        image.src = mediaSrc(attachment.ref.slice(13));
       } catch (error) {
         status(error.message);
       }

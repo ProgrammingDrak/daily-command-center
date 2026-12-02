@@ -21,7 +21,9 @@ module.exports = function mountLibraryReview(app, root) {
   // an in-memory store. The vault routes refuse it, as in production.
   const cloud = require(path.join(root, "journal-vault-store.js"));
   let cloudStore = cloud.createMemoryStore();
-  const cloudProxy = new Proxy({}, { get: (_target, name) => (...args) => cloudStore[name](...args) });
+  const cloudProxy = new Proxy({}, {
+    get: (_target, name) => (typeof cloudStore[name] === "function" ? (...args) => cloudStore[name](...args) : cloudStore[name])
+  });
   app.use("/api/journal-vault", (req, _res, next) => {
     req.session = { userId: 1, username: "review" };
     req.workspaceId = options.owner;

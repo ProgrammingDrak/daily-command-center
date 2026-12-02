@@ -1,5 +1,6 @@
 // One contract for both DCC Cloud journal stores (memory and Postgres).
 "use strict";
+const { Buffer } = require("node:buffer");
 const assert = require("node:assert/strict");
 
 const DAY = "journal/2026/2026-12-02";
@@ -98,6 +99,101 @@ async function storeContract(t, makeStore) {
     for (const bad of ["vault", "github", undefined])
       await assert.rejects(store.setSyncTarget(1, bad), (e) => e.statusCode === 400);
   });
+
+  await t.test("media: a manifest, a reduced copy, and the devices that hold the full file", async () => {
+    const hash = "a".repeat(64);
+    const photo = { hash, name: "Beach\u0000 day.png", mime: "image/png", bytes: 4200000, width: 4000, height: 3000 };
+    const made = await store.putMedia(1, photo, jpeg(900), PHONE);
+    assert.equal(made.name, "Beach day.png");
+    assert.equal(made.lowres, true);
+    assert.deepEqual(made.holders.map((h) => [h.device, h.label]), [[PHONE.id, "Phone"]]);
+    assert.ok(Date.parse(made.holders[0].verified_at));
+    assert.equal(await store.mediaUsage(1), 900);
+    assert.deepEqual(await store.readLowres(1, hash), jpeg(900));
+
+    // A second device holds the same file. It sends no copy. Nothing is counted twice.
+    const second = await store.putMedia(1, photo, null, LAPTOP);
+    assert.deepEqual(second.holders.map((h) => h.device).sort(), [LAPTOP.id, PHONE.id].sort());
+    // The first reduced copy is kept. A different copy of the same hash changes nothing.
+    await store.putMedia(1, photo, jpeg(1200), PHONE);
+    assert.equal(await store.mediaUsage(1), 900);
+    assert.equal((await store.getMedia(1, hash)).holders.length, 2);
+
+    assert.equal(await store.removeHolder(1, hash, LAPTOP.id), true);
+    assert.equal(await store.removeHolder(1, hash, LAPTOP.id), false);
+    assert.deepEqual((await store.getMedia(1, hash)).holders.map((h) => h.device), [PHONE.id]);
+    assert.deepEqual((await store.listMedia(1)).map((m) => m.hash), [hash]);
+  });
+
+  await t.test("media: each account has its own photos", async () => {
+    const hash = "a".repeat(64);
+    assert.equal(await store.getMedia(2, hash), null);
+    assert.equal(await store.readLowres(2, hash), null);
+    assert.deepEqual(await store.listMedia(2), []);
+    assert.equal(await store.mediaUsage(2), 0);
+    assert.equal(await store.removeHolder(2, hash, PHONE.id), false);
+    // The same hash in a second account is a separate photo.
+    await store.putMedia(2, { hash, name: "theirs.jpg", mime: "image/jpeg", bytes: 10 }, jpeg(300), LAPTOP);
+    assert.equal((await store.getMedia(1, hash)).name, "Beach day.png");
+    assert.deepEqual(await store.readLowres(1, hash), jpeg(900));
+    assert.deepEqual((await store.getMedia(2, hash)).holders.map((h) => h.device), [LAPTOP.id]);
+  });
+
+  await t.test("media: bad input is refused", async () => {
+    const good = { hash: "b".repeat(64), name: "x.jpg", mime: "image/jpeg", bytes: 10 };
+    const bad = [
+      [{ ...good, hash: "abc" }, jpeg(10), PHONE],
+      [{ ...good, hash: "B".repeat(64) }, jpeg(10), PHONE],
+      [{ ...good, mime: "video/mp4" }, jpeg(10), PHONE],
+      [{ ...good, mime: "text/html" }, jpeg(10), PHONE],
+      [{ ...good, bytes: 0 }, jpeg(10), PHONE],
+      [good, Buffer.from("<html>not a picture</html>"), PHONE],
+      [good, Buffer.alloc(0), PHONE],
+      [good, jpeg(10), { id: "x", label: "short id" }],
+      [good, jpeg(10), { id: "../../etc/passwd", label: "path" }]
+    ];
+    for (const [input, lowres, device] of bad)
+      await assert.rejects(store.putMedia(1, input, lowres, device), (e) => e.statusCode === 400, JSON.stringify(input) + device.id);
+    await assert.rejects(store.putMedia(1, good, jpeg(500 * 1024 + 1), PHONE), (e) => e.statusCode === 413 && e.code === "lowres_too_large");
+    await assert.rejects(store.putMedia(0, good, jpeg(10), PHONE), (e) => e.statusCode === 401);
+    assert.equal(await store.getMedia(1, good.hash), null, "a refused photo leaves no manifest");
+  });
+
+  await t.test("media: a full quota refuses a new copy and keeps the old photos", async () => {
+    const small = makeStore({ mediaQuotaBytes: 1000 });
+    const one = { hash: "c".repeat(64), name: "1.jpg", mime: "image/jpeg", bytes: 10 };
+    const two = { hash: "d".repeat(64), name: "2.jpg", mime: "image/jpeg", bytes: 10 };
+    const before = await small.mediaUsage(3);
+    await small.putMedia(3, one, jpeg(700), PHONE);
+    await assert.rejects(small.putMedia(3, two, jpeg(400), PHONE), (e) => e.statusCode === 413 && e.code === "media_quota" && e.quota === 1000);
+    assert.equal(await small.mediaUsage(3), before + 700);
+    assert.deepEqual(await small.readLowres(3, one.hash), jpeg(700));
+    assert.equal(await small.readLowres(3, two.hash), null);
+    // A device can still add itself to a photo that the cloud already has.
+    assert.equal((await small.putMedia(3, one, null, LAPTOP)).holders.length, 2);
+  });
+
+  await t.test("media: a new photo needs a copy or a device, and the photo count has a limit", async () => {
+    const few = makeStore({ mediaMaxItems: (await store.listMedia(3)).length + 1 });
+    const empty = { hash: "1".repeat(64), name: "none.jpg", mime: "image/jpeg", bytes: 10 };
+    await assert.rejects(few.putMedia(3, empty, null, null), (e) => e.statusCode === 400);
+    assert.equal(await few.getMedia(3, empty.hash), null);
+    await few.putMedia(3, empty, null, PHONE);
+    await assert.rejects(few.putMedia(3, { ...empty, hash: "2".repeat(64) }, jpeg(10), PHONE),
+      (e) => e.statusCode === 413 && e.code === "media_count");
+    assert.equal(await few.getMedia(3, "2".repeat(64)), null);
+    // The limit does not stop a change to a photo that the account already has.
+    assert.equal((await few.putMedia(3, empty, jpeg(10), LAPTOP)).holders.length, 2);
+  });
 }
 
-module.exports = { storeContract };
+// The smallest thing that the store accepts as a JPEG: the three magic bytes.
+function jpeg(size) {
+  const bytes = Buffer.alloc(size, 7);
+  bytes.set([0xff, 0xd8, 0xff]);
+  return bytes;
+}
+const PHONE = { id: "phone-0001-aaaa", label: "Phone" };
+const LAPTOP = { id: "laptop-0002-bbbb", label: "Laptop" };
+
+module.exports = { storeContract, jpeg, PHONE, LAPTOP };

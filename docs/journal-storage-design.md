@@ -109,6 +109,39 @@ What changes:
    on 1 device" and offers to add a holder. If that one device is lost, only the
    low-res copy remains.
 
+### Build status: media holders and reduced copies
+
+Built for accounts that do not use the personal vault (DCC Cloud and "This
+device only"). The owner's photos stay in the personal vault and are not changed.
+
+| Part | Where | State |
+|---|---|---|
+| Full file on the device | `public/js/journal-media.js`, IndexedDB `dcc-library-media-<owner>` | Built |
+| Reduced JPEG copy, 500 KB or less | Made in the browser. Sent to `PUT /api/journal-vault/media/:hash` | Built |
+| Manifest and `holders` | Tables `journal_media`, `journal_media_holders` | Built |
+| Where the reduced copy is kept | Private object storage if it is configured. If not, table `journal_media_lowres` | Built |
+| Resolution order | (1) this device, (3) reduced copy from DCC Cloud | Built |
+| Resolution order (2), a holder through the relay | Phase 3 | Not built |
+| Safety signal | Storage dialog: "Full file on 1 device only" | Built. The offer to add a holder needs the relay |
+| Video | 720p copy | Not built. Photos only. A browser cannot make a 720p copy reliably |
+
+Rules that the code keeps:
+
+- The server never receives the original. The upload route accepts one file of
+  500 KB or less, and it must be a JPEG.
+- The server cannot check the hash, because it does not have the file. The hash
+  is the account's own claim and each query is scoped by the account.
+- A device adds itself to `holders` only after it stored the file and made the
+  SHA-256 hash from the stored bytes.
+- "This device only" sends nothing. Its photos go into "Export all (.zip)".
+- Quota for reduced copies: 250 MB with object storage, 50 MB in the database.
+- One account can have 5000 photos in DCC Cloud. A new photo needs a reduced
+  copy or a device.
+- The sync checks the account before it sends a delete or a photo.
+
+Not built yet: a way to delete a photo from DCC Cloud and free its quota. A
+deleted journal leaves its photos in the cloud and on the device.
+
 ## Phase 3: the relay
 
 The relay moves a full-res file from one device to another. The server holds

@@ -62,7 +62,9 @@
     targetVerified = false,
     cloudSettings = null,
     deviceOnlySince = null,
-    tombstones = [];
+    tombstones = [],
+    // Photos of accounts that do not use the vault. See journal-media.js.
+    media = null;
   let localLabel = "Opening local storage",
     remoteLabel = "Checking sync";
   const DCC = (window.DCC = window.DCC || {});
@@ -193,6 +195,7 @@
   // device remembers the last answer for an offline start.
   async function setTarget(id) {
     target = Targets.create(id, { request: api });
+    await useMedia();
     if (id === "device") {
       deviceOnlySince = (await drafts.getMeta("deviceOnlySince")) || (await drafts.setMeta("deviceOnlySince", Date.now()));
     } else if (deviceOnlySince !== null || (await drafts.getMeta("deviceOnlySince"))) {
@@ -228,6 +231,42 @@
       targetVerified = false;
     }
     await setTarget(id);
+  }
+  // Accounts without the vault show a photo from this device first. If this
+  // device does not have it, the reduced copy comes from DCC Cloud. The vault
+  // account keeps its own photo addresses.
+  // This follows the target each time it is set, because an offline start can
+  // guess a target that the server corrects later.
+  async function useMedia() {
+    if (!media || target.id === "vault") {
+      delete window.DCCJournalMedia;
+      return;
+    }
+    await media.ready().catch(() => {});
+    window.DCCJournalMedia = { src: media.src };
+  }
+  // The sync must not send one account's data in a different account's session.
+  async function checkAccount() {
+    const me = await api("/api/me");
+    if (String(me.workspaceId || (me.userId ? `user-${me.userId}` : "")) !== owner) {
+      blocked = true;
+      throw new Error("Account changed. Reopen Library before syncing");
+    }
+  }
+  let mediaFullUntil = 0;
+  async function syncMedia() {
+    if (!media || target.id !== "cloud" || Date.now() < mediaFullUntil) return;
+    try {
+      const out = await media.sync();
+      if (out.full) {
+        // A full cloud is not tried again on each save.
+        mediaFullUntil = Date.now() + 30 * 60 * 1000;
+        DCC.toast("Your DCC Cloud photo storage is full. New photos stay on this device only");
+      }
+    } catch (error) {
+      // A photo that did not go is sent again in the next sync. Journals still sync.
+      if ([401, 403].includes(error.status)) throw error;
+    }
   }
   // Copy every journal that the target has onto this device.
   async function pullAll(from = target) {
@@ -314,7 +353,9 @@
           status();
           return;
         }
+        await checkAccount();
         await sendDeletes();
+        await syncMedia();
       } catch (error) {
         notify(error);
         scheduleSync(30000);
@@ -676,11 +717,17 @@
     version = 0;
     savedVersion = 0;
     const label = (n) => (kind === "day" ? n.frontmatter?.date || n.slug.split("/").pop() : titleOf(n));
-    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(kind === "notebook" ? titleOf(record) : text.book)}</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>${esc(text.book)}</h2><p class="lr-sub">${esc(text.note)}</p>${kind === "day" ? '<button class="lr-button" data-today>Open today</button>' : kind === "notebook" ? '<button class="lr-button" data-new-notebook>+ Notebook</button>' : ""}<div class="lr-month">${esc(text.list)}</div>${siblings.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === slug}">${esc(label(n))}${n.dirty && target.remote ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor"><select class="lr-mobile-date" aria-label="${esc(text.book)}">${siblings.map((n) => `<option value="${esc(n.slug)}" ${n.slug === slug ? "selected" : ""}>${esc(label(n))}</option>`).join("")}</select><div class="lr-editor-head"><div><div class="lr-eyebrow">${esc(text.eyebrow)}</div><h2 data-entry-title>${esc(headingOf(record))}</h2><div class="lr-caption" data-status></div></div><div class="lr-actions"><button class="lr-button" data-save>Save</button>${target.attach ? '<button class="lr-button" data-attach>Attach</button>' : ""}${kind === "notebook" ? '<button class="lr-button" data-rename>Rename</button>' : ""}<button class="lr-button" data-export-entry>Export</button><button class="lr-button danger" data-delete-entry>Delete</button>${kind === "day" ? '<button class="lr-button lr-today-mobile" data-new-day>Today</button>' : ""}</div></div><div data-format class="lr-actions"></div><div data-cover class="memory-story-cover"></div><div data-text class="memory-inline-story"></div><input data-file type="file" hidden></section></div>`;
+    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(kind === "notebook" ? titleOf(record) : text.book)}</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>${esc(text.book)}</h2><p class="lr-sub">${esc(text.note)}</p>${kind === "day" ? '<button class="lr-button" data-today>Open today</button>' : kind === "notebook" ? '<button class="lr-button" data-new-notebook>+ Notebook</button>' : ""}<div class="lr-month">${esc(text.list)}</div>${siblings.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === slug}">${esc(label(n))}${n.dirty && target.remote ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor"><select class="lr-mobile-date" aria-label="${esc(text.book)}">${siblings.map((n) => `<option value="${esc(n.slug)}" ${n.slug === slug ? "selected" : ""}>${esc(label(n))}</option>`).join("")}</select><div class="lr-editor-head"><div><div class="lr-eyebrow">${esc(text.eyebrow)}</div><h2 data-entry-title>${esc(headingOf(record))}</h2><div class="lr-caption" data-status></div></div><div class="lr-actions"><button class="lr-button" data-save>Save</button>${target.attach ? `<button class="lr-button" data-attach>${target.attach === "device" ? "Add photo" : "Attach"}</button>` : ""}${kind === "notebook" ? '<button class="lr-button" data-rename>Rename</button>' : ""}<button class="lr-button" data-export-entry>Export</button><button class="lr-button danger" data-delete-entry>Delete</button>${kind === "day" ? '<button class="lr-button lr-today-mobile" data-new-day>Today</button>' : ""}</div></div><div data-format class="lr-actions"></div><div data-cover class="memory-story-cover"></div><div data-text class="memory-inline-story"></div><input data-file type="file" hidden></section></div>`;
     const upload = async (file) => {
       if (attaching) throw new Error("Wait for the current attachment");
       attaching = true;
       try {
+        if (target.attach === "device") {
+          // The full file stays on this device. Sync sends a reduced copy.
+          const saved = await media.add(file);
+          scheduleSync(300);
+          return { ref: "media:sha256:" + saved.hash };
+        }
         const form = new FormData();
         form.append("file", file, file.name);
         form.append("slug", slug);
@@ -696,7 +743,6 @@
       body: record.body,
       label: kind === "notebook" ? "Notebook text" : kind === "task" ? "Task journal text" : "Journal text",
       onChange: changed,
-      // Attachments need media storage. DCC Cloud and "device only" get it in a later change.
       upload: target.attach ? upload : undefined,
       onUploadError: notify,
       // Minimizing the full-screen sketchbook saves locally now, not after the debounce.
@@ -735,6 +781,7 @@
     root.querySelector("[data-delete-entry]").onclick = () => deleteEntry(slug).catch(notify);
     if (root.querySelector("[data-attach]"))
       root.querySelector("[data-attach]").onclick = () => root.querySelector("[data-file]").click();
+    if (target.attach === "device") root.querySelector("[data-file]").accept = "image/*";
     root.querySelector("[data-file]").onchange = (e) => {
       const file = e.target.files[0];
       e.target.value = "";
@@ -965,8 +1012,10 @@
     else if (target.remote) complete = false;
     const records = (await drafts.list()).filter((r) => JournalSurface.isJournalSlug(r.slug));
     if (!records.length) throw new Error("There are no journals on this device to export");
-    download(JournalExport.zip(JournalExport.libraryFiles(records)), `dcc-journals-${today()}.zip`, "application/zip");
-    const count = `${records.length} ${records.length === 1 ? "journal" : "journals"}`;
+    const photos = media && target.id !== "vault" ? await media.exportFiles() : [];
+    download(await JournalExport.zipBlob([...JournalExport.libraryFiles(records), ...photos]), `dcc-journals-${today()}.zip`, "application/zip");
+    const count = `${records.length} ${records.length === 1 ? "journal" : "journals"}` +
+      (photos.length ? ` and ${photos.length} ${photos.length === 1 ? "photo" : "photos"}` : "");
     return complete ? `Exported ${count}` : `Exported the ${count} on this device. Connect to export the others`;
   }
   async function chooseTarget(next) {
@@ -981,6 +1030,7 @@
       await pullAll();
     }
     cloudSettings = await Targets.saveSettings(api, next);
+    mediaFullUntil = 0;
     targetVerified = true;
     await drafts.setMeta("syncTarget", next);
     await setTarget(next);
@@ -1015,6 +1065,25 @@
     fact("Second copy", target.remote
       ? `${target.name}${waiting ? `. ${waiting} waiting to sync` : ". All synced"}`
       : "None. Journals are on this device only");
+    if (media && target.id !== "vault") {
+      const mine = media.stats();
+      const photoFact = fact("Photos", !mine.count ? "None on this device"
+        : `${mine.count} full ${mine.count === 1 ? "file" : "files"} on this device (${Targets.megabytes(mine.bytes)})` +
+          (target.id === "cloud" && mine.waiting ? `. ${mine.waiting} waiting to sync` : "") +
+          (target.id === "cloud" && mine.refused ? `. DCC Cloud did not accept ${mine.refused}. They stay on this device` : ""));
+      // DCC Cloud knows which devices hold each full file.
+      if (target.id === "cloud" && navigator.onLine)
+        api("/api/journal-vault/media").then((cloud) => {
+          const one = cloud.media.filter((m) => m.holders.length === 1);
+          const away = cloud.media.filter((m) => !media.has(m.hash)).length;
+          const lines = [];
+          if (one.length) lines.push(JournalMedia.safetyLine(one.length, one.every((m) => media.has(m.hash))));
+          if (away) lines.push(`${away} ${away === 1 ? "photo shows" : "photos show"} as a reduced copy here. The full file is on a different device`);
+          if (lines.length) photoFact.append(make("small", "lr-storage-usage", lines.join(". ")));
+        }).catch(() => {});
+      else if (target.id === "device" && mine.count)
+        photoFact.append(make("small", "lr-storage-usage", "These photos are on this device only. Export all to make a backup"));
+    }
     // The browser can clear site data when the device is low on space, unless
     // the user turns on persistent storage.
     const protect = fact("Browser protection", "Checking");
@@ -1059,7 +1128,8 @@
       cloudOption.words.append(usage);
       const paintUsage = () => {
         if (!cloudSettings?.usage) return;
-        usage.textContent = `${Targets.megabytes(cloudSettings.usage.bytes)} of ${Math.round(cloudSettings.usage.quota / 1048576)} MB used`;
+        usage.textContent = `${Targets.megabytes(cloudSettings.usage.bytes)} of ${Math.round(cloudSettings.usage.quota / 1048576)} MB used` +
+          (cloudSettings.mediaUsage ? `. Photos: ${Targets.megabytes(cloudSettings.mediaUsage.bytes)} of ${Math.round(cloudSettings.mediaUsage.quota / 1048576)} MB` : "");
       };
       paintUsage();
       if (navigator.onLine) Targets.readSettings(api).then((fresh) => { cloudSettings = fresh; paintUsage(); }).catch(() => {});
@@ -1156,6 +1226,10 @@
       await drafts.list();
       await drafts.deviceId();
       tombstones = ((await drafts.getMeta("tombstones")) || []).filter((t) => t && t.slug);
+      media = JournalMedia.create(owner, {
+        request: api,
+        device: async () => ({ id: await drafts.deviceId(), label: (await drafts.getMeta("deviceLabel")) || JournalMedia.deviceLabel(navigator.userAgent) })
+      });
       await resolveTarget(me);
       await refresh();
       localLabel = "Local Library ready";
