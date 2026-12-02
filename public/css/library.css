@@ -402,12 +402,100 @@
   padding: 24px 28px;
   min-width: 0;
 }
+/* The writing area is the page: visible and roomy even when empty, now that
+   the sketchbook under it is one button. */
+.lr-editor > .jb-root {
+  min-height: 14rem;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.28));
+  border-radius: 0 0 10px 10px;
+  cursor: text;
+}
+/* Journal page layout, top to bottom in the order you use it:
+   title and day picker, photos, writing tools joined to the writing area,
+   the sketchbook, then the page's own actions. Delete sits apart from Save. */
+/* One column, one left edge: tools, writing area and sketchbook line up. */
+.lr-editor > .jb-root { max-width: none; width: auto; }
+.lr-editor > .journal-notebook { margin-inline: 0; padding-inline: 0; max-width: none; }
+.lr-foot-status { margin: 0 0 0 6px; }
+.lr-daynav > .journal-notebook { margin: 0; padding: 0; flex: 0 0 auto; width: auto; max-width: 100%; }
+.lr-daynav > .journal-notebook .jsk-fullscreen-button { min-height: 44px; }
+.lr-daynav > .journal-notebook .jsk-menu { padding: 0; }
+.lr-daynav > .journal-notebook .jsk-status:empty { display: none; }
+.lr-daynav {
+  flex-wrap: wrap;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.lr-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 6px;
+  border: 1px solid var(--line, rgba(148, 163, 184, 0.28));
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: var(--surface-raised);
+}
+.lr-format { display: contents; }
+.lr-tools button {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.lr-tools button:hover { background: var(--surface-hover); }
+.lr-tools button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.lr-tool-sep {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px;
+  background: var(--line);
+}
+.lr-editor-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.lr-editor-foot .lr-button { min-height: 40px; }
+.lr-editor-foot .danger { margin-left: auto; }
+@media (max-width: 760px) {
+  .lr-tools button,
+  .lr-editor-foot .lr-button,
+  .lr-daynav .lr-button,
+  .lr-daynav .lr-date-input { min-height: 44px; }
+  .lr-editor-head { flex-wrap: wrap; }
+}
+/* Phone: all five writing tools stay on one row. */
+@media (max-width: 480px) {
+  .lr-tools { gap: 2px; padding: 4px; }
+  .lr-tools button { padding: 6px 8px; }
+  .lr-tool-sep { display: none; }
+}
+.lr-editor > .jb-root:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-muted, #8a8f98);
+  pointer-events: none;
+}
+.lr-editor > .jb-root:focus-visible { border-color: var(--brand, #3b82f6); }
 .lr-editor-head {
   display: flex;
   justify-content: space-between;
   gap: 12px;
   align-items: flex-start;
-  margin-bottom: 26px;
+  margin-bottom: 16px;
 }
 .lr-editor-head h2 {
   font-size: 25px;

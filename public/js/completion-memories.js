@@ -477,7 +477,7 @@
 
   // The one journal editor. Call it through JournalSurface.mount, which fixes the
   // options every journal shares.
-  function mountJournalEntry(cover, prev, initial, { readOnly = false, onAttachment, onNotebookImage, notebook = false, initialPage = 0, onChange = () => {}, onSketchMinimize, pageTransfer = null } = {}) {
+  function mountJournalEntry(cover, prev, initial, { readOnly = false, onAttachment, onNotebookImage, notebook = false, initialPage = 0, onChange = () => {}, onSketchMinimize, onSketchClose = null, pageTransfer = null } = {}) {
     let photos = [], dirty = false, cleanup;
     const ink = notebook ? window.JournalNotebook.unpack(initial) : null;
     if (ink) initial = ink.text;
@@ -491,12 +491,18 @@
       const previous = cleanup;
       cleanup = () => { previous?.(); clear(); };
     }
+    // The album always has the sketchbook in it. With no photos the sketchbook
+    // is the album; with photos it is one of the pictures. It opens full screen.
+    function album() {
+      const src = book?.preview();
+      return src ? [...photos, { id: "sketchbook", label: "Sketchbook", src, sketch: true, open: () => book.openFullscreen() }] : photos;
+    }
     function paintCover() {
-      keepCleanup(renderDayStory(cover, node("div"), photos, normalize(readText())));
+      keepCleanup(renderDayStory(cover, node("div"), album(), normalize(readText())));
     }
     function paint() {
       cleanup?.();
-      cleanup = renderDayStory(cover, prev, photos, normalize(initial));
+      cleanup = renderDayStory(cover, prev, album(), normalize(initial));
       if (!initial.trim()) prev.replaceChildren();
     }
     if (!readOnly) prev.contentEditable = "true";
@@ -576,11 +582,16 @@
     if (ink) {
       const paper = node("section");
       prev.after(paper);
-      book = window.JournalNotebook.mount(paper, ink.pages, { readOnly, templates: ink.templates, objects: ink.objects, papers: ink.papers, initialPage, onAttachImage: onNotebookImage, onChange, onMinimize: onSketchMinimize, pageTransfer });
+      book = window.JournalNotebook.mount(paper, ink.pages, { readOnly, templates: ink.templates, objects: ink.objects, papers: ink.papers, initialPage, onAttachImage: onNotebookImage, onChange,
+        // Leaving full screen redraws the album's picture of the sketchbook.
+        onMinimize: () => { try { onSketchMinimize?.(); } finally { paintCover(); } },
+        onClose: onSketchClose, pageTransfer });
+      paintCover();
     }
     return {
       read, insert, mountFormatting,
       isBusy: () => book?.isBusy() || false,
+      openSketchbook: () => book?.openFullscreen(),
       // Save state shown in the sketchbook (quietly, in its full-screen bar).
       saveState: (state, text) => book?.setSaveState?.(state, text),
       readCommitted: () => book ? window.JournalNotebook.pack(readText(), book.readCommitted(), book.readTemplates(), book.readObjects(), book.readPapers()) : readText(),
@@ -947,6 +958,7 @@
       const tile = button("", action || (() => photo.open(photo.copy)));
       tile.className = "memory-tile";
       tile.setAttribute("aria-label", photo.label);
+      if (photo.sketch) tile.classList.add("memory-sketch-tile");
       if (photo.copy?.thumb && imageView) tile.append(imageView.image(photo.copy.thumb, ""));
       else if (photo.copy?.thumb || photo.src) {
         const image = node("img");
@@ -979,14 +991,23 @@
     }
     cover.replaceChildren();
     const featured = all.find(photo => photo.copy || photo.src) || all[0];
-    if (featured) {
+    // Only the sketchbook: the album is its preview, and a click opens it.
+    const onlySketch = all.length === 1 && all[0].sketch;
+    if (onlySketch) {
+      const tile = control(featured);
+      tile.setAttribute("aria-label", "Open sketchbook");
+      tile.append(node("span", "Open sketchbook", "memory-gallery-badge"));
+      cover.append(tile);
+    } else if (featured) {
       const tile = control(featured, null, () => {
         const view = dialog("Photos from this day");
         const grid = node("div", "", "memory-grid memory-entry-gallery");
-        grid.append(...all.map(photo => control(photo, view)));
+        // The gallery is a top-layer dialog: close it before full screen opens.
+        grid.append(...all.map(photo => control(photo, view, photo.sketch ? () => { view.element.close(); photo.open(); } : undefined)));
         view.body.append(grid);
       });
-      tile.setAttribute("aria-label", "View day gallery, " + all.length + " photos");
+      const pictures = all.filter(photo => !photo.sketch).length;
+      tile.setAttribute("aria-label", "View day gallery, " + pictures + " photos" + (pictures < all.length ? " and the sketchbook" : ""));
       tile.append(node("span", "View gallery · " + all.length, "memory-gallery-badge"));
       cover.append(tile);
     }

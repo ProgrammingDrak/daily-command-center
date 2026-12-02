@@ -875,7 +875,8 @@
     refreshTimeline();
   }
 
-  async function openDaily(date) {
+  // `sketch` opens the day's journal straight into its full-screen sketchbook.
+  async function openDaily(date, { sketch = false } = {}) {
     try {
       const options = { method: "POST" };
       if (date) {
@@ -892,14 +893,22 @@
         return;
       }
       if (!r.ok) throw new Error(d.error || "daily note failed");
-      if (date) window.VaultEditor.openEdit(d.node);
+      if (date) window.VaultEditor.openEdit(d.node, { sketch });
       else await afterWrite(d.slug);
+      // No pop-up over the canvas: the sketchbook is the confirmation.
+      if (sketch) return;
       const day = date || "today";
       window.DCC.toast(d.created ? `Created journal for ${day}` : `Opened journal for ${day}`);
     } catch (e) { window.DCC.toast(e.message, "error"); }
   }
 
   window.DCC.openDayJournal = openDaily;
+  // Always a dated open (today when none is given), so the editor mounts.
+  window.DCC.openDaySketchbook = (date) => {
+    const now = new Date(), two = (n) => String(n).padStart(2, "0");
+    const today = (typeof __todayDate !== "undefined" && __todayDate) || `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+    return openDaily(date || today, { sketch: true });
+  };
 
   const vaultTabActive = () => { const t = document.getElementById("tab-vault"); return t && t.classList.contains("active"); };
 

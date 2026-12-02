@@ -86,13 +86,26 @@ is done.
 
 ## Full-screen sketchbook
 
-The Sketchbook card opens the same stage inside DCC's shared blocking overlay
-(`core-ui.js`), so the canvas is never remounted. Minimize with the top-right
+In a journal the sketchbook is one **Open sketchbook** button (with a count of
+drawn pages). The tools and the page exist only in full screen; nothing is
+drawn in place. The button opens the same stage inside DCC's shared blocking
+overlay (`core-ui.js`), so the canvas is never remounted. Minimize with the top-right
 button, Escape, or browser Back; a backdrop click does not close it. Page
 scroll locks while open and focus returns to the card. Layers fit the page
 aspect and carry device-pixel backing stores, re-rendering from stroke data on
 resize. Minimizing after an edit calls `onSketchMinimize`: Library flushes its
 local draft, and the DCC journal editor writes the note while staying open.
+
+The working queue and the itinerary carry a split **Journal | Sketchbook**
+button for the day on screen. Journal opens the day journal
+(`DCC.openDayJournal`). Sketchbook opens the same journal straight into full
+screen (`DCC.openDaySketchbook`). The Sketchbook icon is
+`JournalSurface.SKETCH_ICON`.
+
+A host that passes `onSketchClose` (the vault editor) gets two buttons in place
+of Minimize: **Journal** returns to the journal, and **Close** saves, then
+closes the journal too. If that save fails, Close lands on the journal, which
+shows what was not saved. Leaving full screen always saves.
 
 ## Journal text blocks
 

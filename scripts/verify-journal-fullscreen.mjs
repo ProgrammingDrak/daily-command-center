@@ -11,6 +11,8 @@ try {
   const context = await browser.newContext({ viewport: { width: 900, height: 1000 }, deviceScaleFactor: 2 });
   await context.route('http://journal-qa.test/**', async route => {
     const file = new URL(route.request().url()).pathname.slice(1);
+    // No backend here: API calls (saved pen preferences) answer "not found".
+    if (file.startsWith('api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
     await route.fulfill({ body: await readFile(path.resolve(file)), contentType:
       file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
   });
@@ -114,12 +116,13 @@ try {
   check(await page.evaluate(() => history.length) >= historyBefore, 'history stays navigable');
   check(isSharp(await sharp()), 'inline canvas sharp after cycles');
 
-  // A minimize with no edits does not autosave.
+  // Leaving full screen always asks the host to save, edits or not (the
+  // host's save does nothing when nothing changed).
   await page.click('[data-expand]');
   await page.waitForSelector('.jsk-overlay.open');
   await page.click('.jsk-minimize');
   await page.waitForFunction(() => !document.querySelector('.dcc-overlay'));
-  check(await page.evaluate(() => window.minimizeSaves) === ways.length, 'unchanged minimize skips autosave');
+  check(await page.evaluate(() => window.minimizeSaves) === ways.length + 1, 'unchanged minimize still asks the host to save');
 
   // The autosaved drawing survives a real reload.
   await page.goto(base + '?restore');
@@ -128,6 +131,8 @@ try {
   const touchContext = await browser.newContext({ viewport: { width: 1024, height: 768 }, hasTouch: true, deviceScaleFactor: 2 });
   await touchContext.route('http://journal-qa.test/**', async route => {
     const file = new URL(route.request().url()).pathname.slice(1);
+    // No backend here: API calls (saved pen preferences) answer "not found".
+    if (file.startsWith('api/')) return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
     await route.fulfill({ body: await readFile(path.resolve(file)), contentType:
       file.endsWith('.js') ? 'application/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html' });
   });
@@ -156,6 +161,18 @@ try {
   check(touch.fingerScroll > 0, 'a finger scrolls the full-screen page');
   check(touch.penScroll === 0 && touch.strokes === 1, 'a pen stroke draws without scrolling');
   await touchContext.close();
+
+  // A host opens full screen directly (the day's Sketchbook button).
+  const direct = await context.newPage();
+  direct.on('pageerror', error => errors.push(error.message));
+  await direct.goto(base);
+  await direct.evaluate(() => sketch.openFullscreen());
+  await direct.waitForSelector('.jsk-overlay.open .journal-sketchbook.is-fullscreen');
+  check(await direct.evaluate(() => !!history.state?.jskSketch), 'host open: full screen with a Back entry');
+  await direct.click('[data-fs-minimize]');
+  await direct.waitForSelector('.journal-sketchbook:not(.is-fullscreen)');
+  check(await direct.evaluate(() => !history.state?.jskSketch && !document.querySelector('.jsk-overlay.open')), 'host open: minimize returns inline');
+  await direct.close();
   check(errors.length === 0, 'no page errors: ' + errors.join('; '));
   console.log(JSON.stringify({ passed: checks.length, checks }, null, 2));
 } finally {

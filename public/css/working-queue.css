@@ -12,7 +12,11 @@
   color: var(--text);
   border-color: var(--border);
 }
-.wq-header .wq-journal:hover { border-color: var(--cyan, #22d3ee); }
+.wq-header .wq-journal:hover { border-color: var(--cyan, #22d3ee); position: relative; }
+/* Journal | Sketchbook: one control split in half. */
+.wq-daybook { display: inline-flex; }
+.wq-daybook .wq-journal:first-child { border-radius: 8px 0 0 8px; }
+.wq-daybook .wq-sketch { border-radius: 0 8px 8px 0; margin-left: -1px; }
 .wq-sync,
 .wq-time,
 .wq-empty {

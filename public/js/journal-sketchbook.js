@@ -89,7 +89,7 @@
     zoom: ["zoom-in", "Zoom"],
     tape: ["rectangle-horizontal", "Tape"]
   };
-  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {}, pageTransfer = null } = {}) {
+  function mount(stage, storedPages, { readOnly = false, templates, objects, papers, initialPage = 0, onAttachImage, onChange: notifyChange = () => {}, onMinimize = () => {}, onClose = null, pageTransfer = null } = {}) {
     const panelId = `journal-sketchbook-${++sequence}`;
     stage.classList.add("journal-notebook", "journal-sketchbook");
     let disposed = false;
@@ -189,14 +189,14 @@
         </span>
       </div>
       <div class="jsk-fs-group jsk-fs-actions">
-        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" class="jsk-minimize" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button>
+        <button type="button" data-fs-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-fs-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button><button type="button" data-fs-more aria-label="More options">⋯</button><button type="button" data-fs-hide aria-label="Hide tools" title="Hide tools">⌃</button><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" class="jsk-minimize" data-fs-minimize aria-label="${onClose ? "Back to the journal" : "Minimize sketchbook"}">${onClose ? "Journal" : "Minimize"}</button>${onClose ? '<button type="button" class="jsk-minimize jsk-close" data-fs-close aria-label="Close the sketchbook and its journal">Close</button>' : ""}
       </div>
     </div>
     <div class="jsk-pull" data-pull hidden aria-hidden="true"></div>
-    <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="Minimize sketchbook">Minimize</button></div>`;
+    <div class="jsk-fs-float"><span class="jsk-save-state" data-save-state aria-live="off"></span><button type="button" data-fs-show aria-label="Show tools">⌄ Tools</button><button type="button" data-fs-minimize aria-label="${onClose ? "Back to the journal" : "Minimize sketchbook"}">${onClose ? "Journal" : "Minimize"}</button>${onClose ? '<button type="button" class="jsk-close" data-fs-close aria-label="Close the sketchbook and its journal">Close</button>' : ""}</div>`;
     stage.innerHTML = fsBar + `<div class="jsk-menu" role="group" aria-label="Sketchbook menu">
       <button type="button" class="jsk-collapse" data-collapse data-notebook-toggle aria-expanded="false" aria-controls="${panelId}">Sketchbook <span data-chevron aria-hidden="true">›</span></button>
-      <button type="button" class="jsk-fullscreen-button" data-expand aria-haspopup="dialog" aria-label="Open sketchbook full screen"><span aria-hidden="true">⤢</span> Full screen</button>
+      <button type="button" class="jsk-fullscreen-button" data-expand aria-haspopup="dialog" aria-label="Open sketchbook full screen"><span aria-hidden="true">⤢</span> <span class="jsk-expand-word">Full screen</span><span class="jsk-expand-count" data-expand-count></span></button>
       <label data-paper-label>Paper <select data-paper data-template aria-label="Paper for this page" ${readOnly ? "disabled" : ""}>${JournalNotebook.PAPER_TYPES.map((p) => `<option value="${p.id}">${p.label}</option>`).join("")}<optgroup label="Ink paper library">${InkStrokes.PAPERS.map(p => `<option value="ink:${p.id}">${p.label}</option>`).join("")}</optgroup></select></label>
       <button type="button" data-paper-settings ${readOnly ? "hidden" : ""}>Paper options</button>
       <button type="button" data-finger aria-pressed="false" ${readOnly ? "hidden" : ""}>Finger draw: off</button>
@@ -299,8 +299,14 @@
       checkpoint(before);
       paint();
     }
+    // In a journal the sketchbook is one "Open sketchbook" button: the tools
+    // and the page exist only in full screen. Without DCC's overlay (no full
+    // screen to open) it falls back to drawing in place.
+    const launcher = !!window.DCC?.overlay;
+    stage.classList.toggle("jsk-launcher", launcher);
+    if (launcher) q(".jsk-expand-word").textContent = "Open sketchbook";
     function setOpen(value) {
-      open = value;
+      open = value && (!launcher || !!full);
       stage.classList.toggle("is-open", open);
       q("[data-sketch]").hidden = !open;
       q("[data-collapse]").setAttribute("aria-expanded", String(open));
@@ -349,7 +355,7 @@
       if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
       else if (document.webkitFullscreenElement) document.webkitExitFullscreen?.();
     }
-    function enterFullscreen() {
+    function enterFullscreen({ animate = true } = {}) {
       if (full || disposed) return;
       if (!window.DCC?.overlay) { setOpen(true); return; }
       finishPending();
@@ -370,7 +376,7 @@
         canClose(reason) {
           if (reason === "minimize") return true;
           // Another blocking overlay is replacing this one: keep the stage.
-          if (reason === "replaced") { if (full === session) { restoreInline(); full = null; } return true; }
+          if (reason === "replaced") { if (full === session) { restoreInline(); full = null; setOpen(false); } return true; }
           if (reason !== "backdrop") minimize(reason);
           return false;
         }
@@ -386,30 +392,48 @@
       // Full screen is for writing: start with the pen, like a notes app.
       if (!readOnly && tool === "hand") choose("pen");
       syncBar();
-      if (prefersMotion() && el.animate)
+      if (animate && prefersMotion() && el.animate)
         el.animate([{ clipPath: clipTo(from) }, { clipPath: FULL_CLIP }], { duration: 200, easing: "cubic-bezier(.2,.7,.2,1)" });
     }
-    async function minimize(reason = "minimize") {
+    // Leaving full screen always saves (the host's save does nothing when
+    // nothing changed).
+    async function minimize(reason = "minimize", { animate = true } = {}) {
       if (!full || full.closing) return;
       const session = full;
       session.closing = true;
       finishPending();
-      if (session.changed) {
-        session.changed = false;
-        try { onMinimize(); } catch (error) { status(error.message || "Autosave failed. Your drawing is still open."); }
-      }
+      session.changed = false;
+      // Tool chatter ("Pen selected.") does not follow you into the journal.
+      clearTimeout(statusTimer);
+      q(".jsk-status").textContent = "";
+      try { onMinimize(); } catch (error) { status(error.message || "Autosave failed. Your drawing is still open."); }
       const { el } = session.handle;
-      if (prefersMotion() && el.animate) {
+      if (animate && prefersMotion() && el.animate) {
         const to = clipTo(session.placeholder.getBoundingClientRect());
         await el.animate([{ clipPath: FULL_CLIP, opacity: 1 }, { clipPath: to, opacity: 1, offset: 0.85 }, { clipPath: to, opacity: 0 }],
           { duration: 200, easing: "cubic-bezier(.2,.7,.2,1)", fill: "forwards" }).finished.catch(() => {});
       }
       restoreInline();
       full = null;
+      setOpen(false);
       showStatusBar(session);
       session.handle.close("minimize");
       // Drop the history entry this open pushed, unless Back already did.
       if (reason !== "back" && history.state?.jskSketch === session.token) history.back();
+    }
+    // Close: save, then leave full screen and close the journal under it.
+    // Hosts that can close pass onClose { save(), done() }. A failed save
+    // lands on the journal instead, which shows what was not saved.
+    let closingAll = false;
+    async function closeAll() {
+      if (!full || full.closing || closingAll || !onClose) return;
+      closingAll = true;
+      finishPending();
+      let saved = true;
+      try { await onClose.save?.(); } catch { saved = false; }
+      closingAll = false;
+      await minimize("close-button", { animate: !saved });
+      if (saved && !disposed) onClose.done();
     }
     q("[data-expand]").onclick = enterFullscreen;
     function onPopState() {
@@ -479,6 +503,7 @@
     q("[data-fs-hide]").onclick = () => { stage.classList.add("tools-hidden"); q("[data-popup]").hidden = true; q("[data-fs-show]").focus(); };
     q("[data-fs-show]").onclick = () => { stage.classList.remove("tools-hidden"); q("[data-fs-hide]").focus(); };
     stage.querySelectorAll("[data-fs-minimize]").forEach(button => (button.onclick = () => minimize("close-button")));
+    stage.querySelectorAll("[data-fs-close]").forEach(button => (button.onclick = closeAll));
     function showMore() {
       popup("More", content => {
         const label = document.createElement("label");
@@ -1100,6 +1125,9 @@
       }
       const pageLabel = `Page ${index + 1} / ${pages.length}`;
       q("[data-page-label]").textContent = pageLabel;
+      // The journal's button says how much is in the sketchbook.
+      const drawn = pages.filter(page => page.strokes.length || page.objects?.length).length;
+      q("[data-expand-count]").textContent = drawn ? ` · ${drawn} ${drawn === 1 ? "page" : "pages"}` : "";
       if (q("[data-page-status]").textContent !== pageLabel) q("[data-page-status]").textContent = pageLabel;
       canvas.setAttribute("aria-label", `Hand drawing page ${index + 1} of ${pages.length}`);
       q(".journal-current-paper").dataset.paperType = activePage().paper;
@@ -1666,6 +1694,29 @@
         return pages.map((page) => page.strokes.map(toStored));
       },
       isBusy() { return input.isBusy(); },
+      // A host opens the sketchbook straight into full screen (the day's
+      // Sketchbook button). No grow animation: there was no card to grow from.
+      openFullscreen() { enterFullscreen({ animate: false }); },
+      // A picture of the sketchbook for the journal's album: the first page
+      // with anything on it, or the first page while it is still blank.
+      preview() {
+        if (disposed) return null;
+        finishPending();
+        const page = pages.find(one => one.strokes.length || one.objects?.length) || pages[0];
+        const full = document.createElement("canvas");
+        full.width = W; full.height = H;
+        paintPage(full.getContext("2d"), page);
+        const small = document.createElement("canvas");
+        small.width = W / 2; small.height = H / 2;
+        // The page's paper colour is CSS on the page, so paint it in here.
+        const ink = small.getContext("2d");
+        const paper = getComputedStyle(q(".jsk-paper")).backgroundColor;
+        ink.fillStyle = paper && !/rgba\(0, 0, 0, 0\)|transparent/.test(paper) ? paper : "#f7f0dd";
+        ink.fillRect(0, 0, small.width, small.height);
+        ink.drawImage(full, 0, 0, small.width, small.height);
+        // A picture from another site cannot be read back; then there is no preview.
+        try { return small.toDataURL("image/png"); } catch { return null; }
+      },
       // Quiet save state for the full-screen bar: no pop-ups while writing.
       // Only a failure is announced (through the status line).
       setSaveState(state, text) {
