@@ -172,6 +172,19 @@ async function storeContract(t, makeStore) {
     // A device can still add itself to a photo that the cloud already has.
     assert.equal((await small.putMedia(3, one, null, LAPTOP)).holders.length, 2);
   });
+
+  await t.test("media: a new photo needs a copy or a device, and the photo count has a limit", async () => {
+    const few = makeStore({ mediaMaxItems: (await store.listMedia(3)).length + 1 });
+    const empty = { hash: "1".repeat(64), name: "none.jpg", mime: "image/jpeg", bytes: 10 };
+    await assert.rejects(few.putMedia(3, empty, null, null), (e) => e.statusCode === 400);
+    assert.equal(await few.getMedia(3, empty.hash), null);
+    await few.putMedia(3, empty, null, PHONE);
+    await assert.rejects(few.putMedia(3, { ...empty, hash: "2".repeat(64) }, jpeg(10), PHONE),
+      (e) => e.statusCode === 413 && e.code === "media_count");
+    assert.equal(await few.getMedia(3, "2".repeat(64)), null);
+    // The limit does not stop a change to a photo that the account already has.
+    assert.equal((await few.putMedia(3, empty, jpeg(10), LAPTOP)).holders.length, 2);
+  });
 }
 
 // The smallest thing that the store accepts as a JPEG: the three magic bytes.

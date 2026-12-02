@@ -75,6 +75,8 @@
     let opening = null;
     const urls = new Map(); // hash -> { lowres, full }
     const records = new Map(); // hash -> record without the blobs
+    // Photos that DCC Cloud refused in this visit. They are sent again after a reload.
+    const refused = new Set();
     function open() {
       opening = opening || new Promise((resolve, reject) => {
         const req = root.indexedDB.open(name, 1);
@@ -138,7 +140,7 @@
     // add this device to its holders list. The full file is not sent.
     async function sync() {
       const out = { sent: 0, waiting: 0, full: false };
-      const pending = ((await store("readonly", (files) => files.getAll())) || []).filter((r) => !r.synced && r.full && !r.refused);
+      const pending = ((await store("readonly", (files) => files.getAll())) || []).filter((r) => !r.synced && r.full && !refused.has(r.hash));
       if (!pending.length) return out;
       const me = await device();
       for (const record of pending) {
@@ -154,9 +156,10 @@
           out.sent++;
         } catch (error) {
           // A full cloud stops the run. A refused photo does not stop the others.
-          if (error.status === 413 && error.data?.code === "media_quota") { out.full = true; out.waiting++; continue; }
+          if (error.status === 413 && ["media_quota", "media_count"].includes(error.data?.code)) { out.full = true; out.waiting++; continue; }
           if (![400, 413].includes(error.status)) throw error;
-          record.refused = true;
+          refused.add(record.hash);
+          continue;
         }
         await store("readwrite", (files) => files.put(record));
         remember(record);
@@ -166,13 +169,16 @@
     const list = () => [...records.values()];
     function stats() {
       const held = list().filter((r) => r.held);
-      return { count: held.length, bytes: held.reduce((sum, r) => sum + r.bytes, 0), waiting: held.filter((r) => !r.synced && !r.refused).length };
+      return {
+        count: held.length, bytes: held.reduce((sum, r) => sum + r.bytes, 0),
+        waiting: held.filter((r) => !r.synced && !refused.has(r.hash)).length, refused: refused.size
+      };
     }
     // Full-resolution files for "Export all".
     async function exportFiles() {
       const out = [];
       for (const record of (await store("readonly", (files) => files.getAll())) || [])
-        if (record.full) out.push({ name: exportName(record), bytes: new Uint8Array(await record.full.arrayBuffer()) });
+        if (record.full) out.push({ name: exportName(record), blob: record.full });
       return out;
     }
     return { ready, src, add, sync, list, stats, exportFiles, has: (hash) => !!records.get(hash)?.held };

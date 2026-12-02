@@ -200,7 +200,8 @@ module.exports = function mount(app, ctx = {}) {
   }, { write: true }));
 
   app.delete(`${PREFIX}/media/:hash/holders/:device`, route(async (req, res, userId) => {
-    if (!(await store.removeHolder(userId, hashOf(req), String(req.params.device || "")))) return res.status(404).json({ error: "not found" });
+    if (!cloud.DEVICE_RE.test(String(req.params.device || ""))) return res.status(400).json({ error: "A device id is required" });
+    if (!(await store.removeHolder(userId, hashOf(req), req.params.device))) return res.status(404).json({ error: "not found" });
     res.json(await store.getMedia(userId, hashOf(req)));
   }, { write: true }));
 };

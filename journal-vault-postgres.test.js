@@ -75,6 +75,17 @@ test("DCC Cloud journal store on Postgres", { skip: !(process.env.DCC_ATTACHMENT
     assert.equal((await store.getMedia(2, photo.hash)).holders.length, 2);
   });
 
+  await t.test("media: parallel photos cannot go over the quota together", async () => {
+    const { jpeg, PHONE } = require("./scripts/journal-vault-contract.cjs");
+    const used = await cloud.createPgStore(pool).mediaUsage(2);
+    const store = cloud.createPgStore(pool, { mediaQuotaBytes: used + 1000 });
+    const results = await Promise.allSettled(["3", "4", "5", "6"].map((digit) =>
+      store.putMedia(2, { hash: digit.repeat(64), name: digit + ".jpg", mime: "image/jpeg", bytes: 10 }, jpeg(400), PHONE)));
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 2);
+    assert.ok(results.filter((r) => r.status === "rejected").every((r) => r.reason.code === "media_quota"));
+    assert.equal(await store.mediaUsage(2), used + 800);
+  });
+
   await t.test("the hash is the same after Postgres reorders frontmatter keys", async () => {
     const store = cloud.createPgStore(pool);
     const slug = "journal/2026/notebooks/order-a1b2c3";

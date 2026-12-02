@@ -135,6 +135,12 @@ Rules that the code keeps:
   SHA-256 hash from the stored bytes.
 - "This device only" sends nothing. Its photos go into "Export all (.zip)".
 - Quota for reduced copies: 250 MB with object storage, 50 MB in the database.
+- One account can have 5000 photos in DCC Cloud. A new photo needs a reduced
+  copy or a device.
+- The sync checks the account before it sends a delete or a photo.
+
+Not built yet: a way to delete a photo from DCC Cloud and free its quota. A
+deleted journal leaves its photos in the cloud and on the device.
 
 ## Phase 3: the relay
 

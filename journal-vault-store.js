@@ -73,6 +73,10 @@ const MEDIA_QUOTA_BYTES = 250 * MB;
 const MEDIA_QUOTA_DB_BYTES = 50 * MB;
 const MEDIA_ORIGINAL_MAX_BYTES = 4 * 1024 * MB;
 const HOLDERS_MAX = 20;
+// The most photos that one account can have in DCC Cloud.
+const MEDIA_MAX_ITEMS = 5000;
+// Advisory lock class: one photo write at a time for each account.
+const MEDIA_LOCK = 7411;
 const HASH_RE = /^[a-f0-9]{64}$/;
 const DEVICE_RE = /^[A-Za-z0-9-]{8,64}$/;
 const SYNC_TARGETS = Object.freeze(["device", "cloud"]);
@@ -142,6 +146,8 @@ const mediaView = (row, holders) => ({
   lowres: Number(row.lowres_bytes ?? row.lowresBytes ?? 0) > 0,
   holders: holders.map((h) => ({ device: h.device_id ?? h.id, label: h.label, verified_at: new Date(h.verified_at).toISOString() }))
 });
+const needsSource = () => fail("A reduced copy or a device is required for a new photo");
+const tooMany = () => fail("Your DCC Cloud photo list is full. The photo is safe on this device", 413, { code: "media_count", quota: MEDIA_MAX_ITEMS });
 const mediaFull = (usage, quota) =>
   fail("Your DCC Cloud photo storage is full. The photo is safe on this device", 413, { code: "media_quota", usage, quota });
 const node = (row) => ({ slug: row.slug, frontmatter: row.frontmatter, body: row.body, hash: row.hash });
@@ -154,7 +160,7 @@ const userOf = (userId) => {
 };
 
 // The same contract as createPgStore. Tests and the Library review server use it.
-function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_QUOTA_BYTES } = {}) {
+function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_QUOTA_BYTES, mediaMaxItems = MEDIA_MAX_ITEMS } = {}) {
   const notes = new Map(); // `${userId}\n${slug}` -> row
   const settings = new Map();
   const media = new Map(); // `${userId}\n${hash}` -> { ...manifest, lowresBytes, lowres, holders: Map }
@@ -189,16 +195,16 @@ function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_Q
       let row = mediaOf(id, next.hash);
       const adds = lowres && !(row && row.lowresBytes) ? lowres.length : 0;
       if (adds && (await mediaUsage(id)) + adds > mediaQuotaBytes) throw mediaFull((await mediaUsage(id)) + adds, mediaQuotaBytes);
+      if (row && holder && !row.holders.has(holder.id) && row.holders.size >= HOLDERS_MAX) throw fail("This photo has the maximum number of devices");
       if (!row) {
+        if (!lowres && !holder) throw needsSource();
+        if ([...media.keys()].filter((key) => key.startsWith(`${id}\n`)).length >= mediaMaxItems) throw tooMany();
         row = { ...next, lowresBytes: 0, lowres: null, holders: new Map() };
         media.set(`${id}\n${next.hash}`, row);
       }
       // The first reduced copy is kept. Each copy of one hash is the same picture.
       if (adds) Object.assign(row, { lowres: Buffer.from(lowres), lowresBytes: lowres.length });
-      if (holder) {
-        if (!row.holders.has(holder.id) && row.holders.size >= HOLDERS_MAX) throw fail("This photo has the maximum number of devices");
-        row.holders.set(holder.id, { ...holder, verified_at: new Date() });
-      }
+      if (holder) row.holders.set(holder.id, { ...holder, verified_at: new Date() });
       return viewOf(row);
     },
     async getMedia(userId, hash) {
@@ -290,12 +296,14 @@ function createObjectBlobs(storage) {
   };
 }
 
-function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseBlobs(pool), mediaQuotaBytes } = {}) {
+function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseBlobs(pool), mediaQuotaBytes, mediaMaxItems = MEDIA_MAX_ITEMS } = {}) {
   // Copies that were stored before object storage was configured stay readable.
   const olderBlobs = blobs.kind === "database" ? null : createDatabaseBlobs(pool);
   const mediaQuota = mediaQuotaBytes || (blobs.kind === "object" ? MEDIA_QUOTA_BYTES : MEDIA_QUOTA_DB_BYTES);
   const mediaUsageWith = async (db, id) =>
     Number((await db.query("SELECT COALESCE(SUM(lowres_bytes),0) AS total FROM journal_media WHERE user_id=$1", [id])).rows[0].total);
+  const mediaCountWith = async (db, id) =>
+    Number((await db.query("SELECT COUNT(*) AS n FROM journal_media WHERE user_id=$1", [id])).rows[0].n);
   async function mediaRows(db, id, hash = null) {
     const found = await db.query(
       "SELECT hash, name, mime, bytes, width, height, lowres_bytes FROM journal_media WHERE user_id=$1 AND ($2::text IS NULL OR hash=$2) ORDER BY created_at, hash", [id, hash]);
@@ -331,26 +339,47 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
     async putMedia(userId, input, lowres, device) {
       const id = userOf(userId);
       const next = normalizeMedia(input, lowres), holder = device ? normalizeDevice(device) : null;
-      return transaction(async (db) => {
-        await db.query(`
-          INSERT INTO journal_media (user_id, hash, name, mime, bytes, width, height) VALUES ($1,$2,$3,$4,$5,$6,$7)
-          ON CONFLICT (user_id, hash) DO NOTHING`, [id, next.hash, next.name, next.mime, next.bytes, next.width, next.height]);
-        const current = (await db.query("SELECT lowres_bytes FROM journal_media WHERE user_id=$1 AND hash=$2 FOR UPDATE", [id, next.hash])).rows[0];
-        if (lowres && !Number(current.lowres_bytes)) {
-          const total = (await mediaUsageWith(db, id)) + lowres.length;
+      // Object storage is slow. Its write is done before the transaction, so no
+      // database connection or lock waits for it. The transaction checks the
+      // quota again. A copy that loses that check stays unused under its key.
+      if (lowres && blobs.kind === "object") {
+        const known = (await pool.query("SELECT lowres_bytes FROM journal_media WHERE user_id=$1 AND hash=$2", [id, next.hash])).rows[0];
+        if (!known && (await mediaCountWith(pool, id)) >= mediaMaxItems) throw tooMany();
+        if (!known || !Number(known.lowres_bytes)) {
+          const total = (await mediaUsageWith(pool, id)) + lowres.length;
           if (total > mediaQuota) throw mediaFull(total, mediaQuota);
-          // The bytes are stored first. A row never points at a missing copy.
-          await blobs.put(db, id, next.hash, lowres);
-          await db.query("UPDATE journal_media SET lowres_bytes=$3 WHERE user_id=$1 AND hash=$2", [id, next.hash, lowres.length]);
+          await blobs.put(null, id, next.hash, lowres);
+        }
+      }
+      return transaction(async (db) => {
+        // One photo write at a time for each account. The quota, the photo
+        // count and the holder count are then correct for parallel requests.
+        await db.query("SELECT pg_advisory_xact_lock($1, $2)", [MEDIA_LOCK, id]);
+        let current = (await db.query("SELECT lowres_bytes FROM journal_media WHERE user_id=$1 AND hash=$2 FOR UPDATE", [id, next.hash])).rows[0];
+        if (!current) {
+          if (!lowres && !holder) throw needsSource();
+          if ((await mediaCountWith(db, id)) >= mediaMaxItems) throw tooMany();
+          await db.query(
+            "INSERT INTO journal_media (user_id, hash, name, mime, bytes, width, height) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            [id, next.hash, next.name, next.mime, next.bytes, next.width, next.height]);
+          current = { lowres_bytes: 0 };
         }
         if (holder) {
           const count = Number((await db.query(
             "SELECT COUNT(*) AS n FROM journal_media_holders WHERE user_id=$1 AND hash=$2 AND device_id<>$3", [id, next.hash, holder.id])).rows[0].n);
           if (count >= HOLDERS_MAX) throw fail("This photo has the maximum number of devices");
+        }
+        if (lowres && !Number(current.lowres_bytes)) {
+          const total = (await mediaUsageWith(db, id)) + lowres.length;
+          if (total > mediaQuota) throw mediaFull(total, mediaQuota);
+          // The bytes are stored before the row says that a copy exists.
+          if (blobs.kind === "database") await blobs.put(db, id, next.hash, lowres);
+          await db.query("UPDATE journal_media SET lowres_bytes=$3 WHERE user_id=$1 AND hash=$2", [id, next.hash, lowres.length]);
+        }
+        if (holder)
           await db.query(`
             INSERT INTO journal_media_holders (user_id, hash, device_id, label) VALUES ($1,$2,$3,$4)
             ON CONFLICT (user_id, hash, device_id) DO UPDATE SET label=EXCLUDED.label, verified_at=NOW()`, [id, next.hash, holder.id, holder.label]);
-        }
         return (await mediaRows(db, id, next.hash))[0];
       });
     },
@@ -447,6 +476,6 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
 
 module.exports = {
   SCHEMA_SQL, QUOTA_BYTES, NOTE_MAX_BYTES, SYNC_TARGETS, DEFAULT_SYNC_TARGET, DAY_RE, NOTEBOOK_RE,
-  LOWRES_MAX_BYTES, MEDIA_QUOTA_BYTES, MEDIA_QUOTA_DB_BYTES, HASH_RE, DEVICE_RE,
+  LOWRES_MAX_BYTES, MEDIA_MAX_ITEMS, MEDIA_QUOTA_BYTES, MEDIA_QUOTA_DB_BYTES, HASH_RE, DEVICE_RE,
   isCloudSlug, hashOf, normalizeNote, normalizeMedia, createMemoryStore, createPgStore, createObjectBlobs
 };

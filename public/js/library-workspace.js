@@ -195,6 +195,7 @@
   // device remembers the last answer for an offline start.
   async function setTarget(id) {
     target = Targets.create(id, { request: api });
+    await useMedia();
     if (id === "device") {
       deviceOnlySince = (await drafts.getMeta("deviceOnlySince")) || (await drafts.setMeta("deviceOnlySince", Date.now()));
     } else if (deviceOnlySince !== null || (await drafts.getMeta("deviceOnlySince"))) {
@@ -234,16 +235,34 @@
   // Accounts without the vault show a photo from this device first. If this
   // device does not have it, the reduced copy comes from DCC Cloud. The vault
   // account keeps its own photo addresses.
+  // This follows the target each time it is set, because an offline start can
+  // guess a target that the server corrects later.
   async function useMedia() {
-    if (!media || target.id === "vault") return;
+    if (!media || target.id === "vault") {
+      delete window.DCCJournalMedia;
+      return;
+    }
     await media.ready().catch(() => {});
     window.DCCJournalMedia = { src: media.src };
   }
+  // The sync must not send one account's data in a different account's session.
+  async function checkAccount() {
+    const me = await api("/api/me");
+    if (String(me.workspaceId || (me.userId ? `user-${me.userId}` : "")) !== owner) {
+      blocked = true;
+      throw new Error("Account changed. Reopen Library before syncing");
+    }
+  }
+  let mediaFullUntil = 0;
   async function syncMedia() {
-    if (!media || target.id !== "cloud") return;
+    if (!media || target.id !== "cloud" || Date.now() < mediaFullUntil) return;
     try {
       const out = await media.sync();
-      if (out.full) DCC.toast("Your DCC Cloud photo storage is full. New photos stay on this device only");
+      if (out.full) {
+        // A full cloud is not tried again on each save.
+        mediaFullUntil = Date.now() + 30 * 60 * 1000;
+        DCC.toast("Your DCC Cloud photo storage is full. New photos stay on this device only");
+      }
     } catch (error) {
       // A photo that did not go is sent again in the next sync. Journals still sync.
       if ([401, 403].includes(error.status)) throw error;
@@ -334,6 +353,7 @@
           status();
           return;
         }
+        await checkAccount();
         await sendDeletes();
         await syncMedia();
       } catch (error) {
@@ -993,7 +1013,7 @@
     const records = (await drafts.list()).filter((r) => JournalSurface.isJournalSlug(r.slug));
     if (!records.length) throw new Error("There are no journals on this device to export");
     const photos = media && target.id !== "vault" ? await media.exportFiles() : [];
-    download(JournalExport.zip([...JournalExport.libraryFiles(records), ...photos]), `dcc-journals-${today()}.zip`, "application/zip");
+    download(await JournalExport.zipBlob([...JournalExport.libraryFiles(records), ...photos]), `dcc-journals-${today()}.zip`, "application/zip");
     const count = `${records.length} ${records.length === 1 ? "journal" : "journals"}` +
       (photos.length ? ` and ${photos.length} ${photos.length === 1 ? "photo" : "photos"}` : "");
     return complete ? `Exported ${count}` : `Exported the ${count} on this device. Connect to export the others`;
@@ -1010,6 +1030,7 @@
       await pullAll();
     }
     cloudSettings = await Targets.saveSettings(api, next);
+    mediaFullUntil = 0;
     targetVerified = true;
     await drafts.setMeta("syncTarget", next);
     await setTarget(next);
@@ -1048,14 +1069,15 @@
       const mine = media.stats();
       const photoFact = fact("Photos", !mine.count ? "None on this device"
         : `${mine.count} full ${mine.count === 1 ? "file" : "files"} on this device (${Targets.megabytes(mine.bytes)})` +
-          (target.id === "cloud" && mine.waiting ? `. ${mine.waiting} waiting to sync` : ""));
+          (target.id === "cloud" && mine.waiting ? `. ${mine.waiting} waiting to sync` : "") +
+          (target.id === "cloud" && mine.refused ? `. DCC Cloud did not accept ${mine.refused}. They stay on this device` : ""));
       // DCC Cloud knows which devices hold each full file.
       if (target.id === "cloud" && navigator.onLine)
         api("/api/journal-vault/media").then((cloud) => {
-          const one = cloud.media.filter((m) => m.holders.length <= 1);
+          const one = cloud.media.filter((m) => m.holders.length === 1);
           const away = cloud.media.filter((m) => !media.has(m.hash)).length;
           const lines = [];
-          if (one.length) lines.push(JournalMedia.safetyLine(one.length, one.some((m) => media.has(m.hash))));
+          if (one.length) lines.push(JournalMedia.safetyLine(one.length, one.every((m) => media.has(m.hash))));
           if (away) lines.push(`${away} ${away === 1 ? "photo shows" : "photos show"} as a reduced copy here. The full file is on a different device`);
           if (lines.length) photoFact.append(make("small", "lr-storage-usage", lines.join(". ")));
         }).catch(() => {});
@@ -1209,7 +1231,6 @@
         device: async () => ({ id: await drafts.deviceId(), label: (await drafts.getMeta("deviceLabel")) || JournalMedia.deviceLabel(navigator.userAgent) })
       });
       await resolveTarget(me);
-      await useMedia();
       await refresh();
       localLabel = "Local Library ready";
       remoteLabel = !target.remote ? copy.deviceOnly : navigator.onLine ? copy.connected(target.noun) : "Offline";

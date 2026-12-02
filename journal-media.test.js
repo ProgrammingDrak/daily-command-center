@@ -127,7 +127,28 @@ test("a full photo quota refuses the copy with a code that the device understand
   assert.equal(full.body.code, "media_quota");
   assert.equal(full.body.quota, 1000);
   assert.match(full.body.error, /safe on this device/);
-  assert.match(read("public/js/journal-media.js"), /error\.data\?\.code === "media_quota"/);
+  assert.match(read("public/js/journal-media.js"), /\["media_quota", "media_count"\]\.includes\(error\.data\?\.code\)/);
+});
+
+test("a new photo needs a copy or a device; the device id in a delete is checked", async (t) => {
+  const { call, close } = await server();
+  t.after(close);
+  const empty = await call("PUT", `/media/${HASH}`, { form: photoForm({ lowres: null, device: null }) });
+  assert.equal(empty.status, 400);
+  assert.deepEqual((await call("GET", "/media")).body.media, [], "no empty manifest is made");
+  assert.equal((await call("DELETE", `/media/${HASH}/holders/x`)).status, 400);
+});
+
+test("export keeps photos as references and makes the same archive as the byte version", async () => {
+  const JournalExport = require("./public/js/journal-export");
+  const now = new Date(2026, 11, 2, 10, 30, 0);
+  const photo = jpeg(5000);
+  const asBytes = JournalExport.zip([{ name: "journals/2026-12-02.md", text: "hello" }, { name: "photos/a.jpg", bytes: new Uint8Array(photo) }], now);
+  const blob = await JournalExport.zipBlob([{ name: "journals/2026-12-02.md", text: "hello" }, { name: "photos/a.jpg", blob: new Blob([photo]) }], now);
+  assert.equal(blob.type, "application/zip");
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), Buffer.from(asBytes));
+  // The photo store gives the export a reference, not a copy of the bytes.
+  assert.match(read("public/js/journal-media.js"), /out\.push\(\{ name: exportName\(record\), blob: record\.full \}\)/);
 });
 
 test("the schema keeps photos apart for each account and is safe to run again", () => {
@@ -153,7 +174,7 @@ test("device helpers: reduced size, device name, export name", () => {
   assert.equal(JournalMedia.deviceLabel("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36"), "Android phone (Chrome)");
   assert.equal(JournalMedia.deviceLabel(""), "Device");
   for (const label of [JournalMedia.deviceLabel("x".repeat(500)), JournalMedia.deviceLabel("Macintosh Firefox/140")])
-    assert.ok(label.length <= 60 && cloud.DEVICE_RE.test("device-" + label.length));
+    assert.ok(label.length > 0 && label.length <= 60, label);
   assert.equal(JournalMedia.exportName({ hash: HASH, name: "Beach: day?.PNG", mime: "image/png" }), "photos/aaaaaaaaaaaa-Beach- day-.PNG");
   assert.equal(JournalMedia.exportName({ hash: HASH, name: "../../evil", mime: "image/jpeg" }), "photos/aaaaaaaaaaaa-evil.jpeg");
   assert.equal(JournalMedia.exportName({ hash: HASH, name: "", mime: "image/webp" }), "photos/aaaaaaaaaaaa-photo.webp");
@@ -185,15 +206,22 @@ test("the Library uses the device store for accounts without the vault", () => {
   assert.ok(upload.indexOf('target.attach === "device"') < upload.indexOf("/api/vault/attach"));
   assert.match(upload, /await media\.add\(file\)[\s\S]*return \{ ref: "media:sha256:" \+ saved\.hash \}/);
   // Only DCC Cloud gets the reduced copies. "Device only" sends nothing.
-  assert.match(workspace, /async function syncMedia\(\) \{\s*if \(!media \|\| target\.id !== "cloud"\) return;/);
-  assert.match(workspace, /if \(!media \|\| target\.id === "vault"\) return;\s*await media\.ready\(\)/);
+  assert.match(workspace, /async function syncMedia\(\) \{\s*if \(!media \|\| target\.id !== "cloud" \|\| /);
+  // The resolver follows the target. The vault account has no resolver.
+  assert.match(workspace, /if \(!media \|\| target\.id === "vault"\) \{\s*delete window\.DCCJournalMedia;\s*return;/);
+  assert.match(workspace, /target = Targets\.create\(id, \{ request: api \}\);\s*await useMedia\(\);/);
+  // The account is checked before a delete or a photo goes to the target.
+  const run = workspace.slice(workspace.indexOf("syncing = (async () => {"));
+  assert.ok(run.indexOf("await checkAccount();") > 0);
+  assert.ok(run.indexOf("await checkAccount();") < run.indexOf("await sendDeletes();"));
+  assert.ok(run.indexOf("await sendDeletes();") < run.indexOf("await syncMedia();"));
   assert.match(workspace, /await media\.exportFiles\(\)/);
   // The display asks one resolver for the address, with the vault as the default.
   assert.match(read("public/js/completion-memories.js"), /const resolve = window\.DCCJournalMedia\?\.src;/);
   assert.match(read("public/js/journal-sketchbook.js"), /window\.DCCJournalMedia\?\.src\?\.\(hash\) \|\| "\/api\/vault\/media\/" \+ hash \+ "\?variant=auto"/);
   assert.equal((read("public/js/journal-sketchbook.js").match(/\/api\/vault\/media\//g) || []).length, 1);
   // The page loads the module, and the offline shell has it.
-  assert.match(read("library.html"), /journal-targets\.js\?v=media-1"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=media-1">/);
+  assert.match(read("library.html"), /journal-targets\.js\?v=media-2"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=media-2">/);
   assert.match(read("library-sw.js"), /dcc-library-shell-v3/);
   assert.match(read("library-sw.js"), /"\/public\/js\/journal-media\.js"/);
 });
