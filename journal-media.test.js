@@ -222,6 +222,6 @@ test("the Library uses the device store for accounts without the vault", () => {
   assert.equal((read("public/js/journal-sketchbook.js").match(/\/api\/vault\/media\//g) || []).length, 1);
   // The page loads the module, and the offline shell has it.
   assert.match(read("library.html"), /journal-targets\.js\?v=github-1"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=relay-1">/);
-  assert.match(read("library-sw.js"), /dcc-library-shell-v6/);
+  assert.match(read("library-sw.js"), /dcc-library-shell-v7/);
   assert.match(read("library-sw.js"), /"\/public\/js\/journal-media\.js"/);
 });

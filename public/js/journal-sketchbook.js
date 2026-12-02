@@ -202,7 +202,7 @@
       <button type="button" data-finger aria-pressed="false" ${readOnly ? "hidden" : ""}>Finger draw: off</button>
       <button type="button" data-export>Export drawing</button>
       <button type="button" data-import ${readOnly ? "hidden" : ""}>Import drawing</button>
-      <button type="button" data-send-pages ${readOnly || !pageTransfer ? "hidden" : ""}>Send pages</button>
+      <button type="button" data-send-pages ${readOnly ? "hidden" : ""}>Send pages</button>
       <span class="jsk-page-label" data-page-label></span><span class="jsk-spacer"></span><button type="button" data-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button></div>
       <div data-sketch class="journal-drawer-content" id="${panelId}" hidden>
         <div class="jsk-toolbox" role="group" aria-label="Drawing tools"></div><div class="jsk-context" data-context></div>
@@ -552,6 +552,7 @@
           ["Export drawing", () => q("[data-export]").click(), true],
           ["Import drawing", () => q("[data-import]").click(), !readOnly],
           ["Send pages", () => q("[data-send-pages]").click(), !readOnly && !!pageTransfer],
+          ["Ask AI about pages", () => { openSendPages({ chosen: [index], mode: "ai" }).catch((error) => status(error.message)); }, !readOnly && !!window.JournalAiHandoff],
           [hideBarOn() ? "Show status bar" : "Hide status bar", () => {
             const next = !hideBarOn();
             try { localStorage.setItem(HIDE_BAR_KEY, next ? "1" : "0"); } catch { /* per-device only */ }
@@ -1657,14 +1658,47 @@
         status("Imported as new pages. Existing pages are preserved.");
       } catch (error) { status(error.message); }
     };
-    // ── Send pages to another journal ──
+    // ── Send pages to another journal, or to an AI ──
     // Pick pages here, then Move or Copy them to the start or end of another
     // journal (a notebook, a task journal or a day). The host gives the list of
     // journals and does the write (`pageTransfer`). A move removes the pages
     // here only after the other journal has them.
+    // "Ask AI" draws the pages as PNG images and gives them, with a prompt, to
+    // ChatGPT or Claude (journal-ai-handoff.js). It needs no `pageTransfer`.
     const sendLabel = (n) => `${n} ${n === 1 ? "page" : "pages"}`;
+    const AI = window.JournalAiHandoff;
+    const AI_PREFS = "dcc-journal-ai";
+    // One page as a PNG data URL, on warm paper so dark chat themes stay readable.
+    function pageImage(page) {
+      const layer = document.createElement("canvas"), sheet = document.createElement("canvas");
+      layer.width = sheet.width = W;
+      layer.height = sheet.height = H;
+      paintPage(layer.getContext("2d"), page, true);
+      const context = sheet.getContext("2d");
+      context.fillStyle = "#fffdf7";
+      context.fillRect(0, 0, W, H);
+      context.drawImage(layer, 0, 0);
+      const url = sheet.toDataURL("image/png");
+      layer.width = layer.height = sheet.width = sheet.height = 0;
+      return url;
+    }
+    function downloadFile(file) {
+      const url = URL.createObjectURL(file), link = document.createElement("a");
+      link.href = url;
+      link.download = file.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
     async function openSendPages({ chosen: preset = null, mode: presetMode = "copy" } = {}) {
-      if (readOnly || !pageTransfer || input.isBusy()) return;
+      if (readOnly || input.isBusy()) return;
+      if (!pageTransfer && !AI) return;
+      if (!pageTransfer) presetMode = "ai";
+      if (!AI && presetMode === "ai") presetMode = "copy";
+      let aiPrefs = {};
+      try { aiPrefs = JSON.parse(localStorage.getItem(AI_PREFS) || "{}") || {}; } catch { /* optional */ }
+      const canShare = !!AI && AI.canShareFiles(navigator, [new File([new Uint8Array(1)], "page.png", { type: "image/png" })]);
       finishPending();
       const dialog = document.createElement("dialog");
       dialog.className = "jsk-send";
@@ -1674,15 +1708,25 @@
         <h2 id="${panelId}-send-title">Send pages</h2>
         <fieldset class="jsk-send-pages"><legend>Pages <button type="button" data-send-all>Select all</button></legend><div data-send-grid class="jsk-send-grid"></div></fieldset>
         <fieldset class="jsk-send-choice"><legend>Action</legend>
-          <label><input type="radio" name="mode" value="copy" checked> Copy</label>
-          <label><input type="radio" name="mode" value="move"> Move</label></fieldset>
-        <label class="jsk-send-target">To <select name="target" required><option value="">Loading journals…</option></select></label>
-        <label class="jsk-send-new" hidden>New notebook title <input name="title" maxlength="120" autocomplete="off"></label>
-        <fieldset class="jsk-send-choice"><legend>Put them at the</legend>
-          <label><input type="radio" name="position" value="start"> Start</label>
-          <label><input type="radio" name="position" value="end" checked> End</label></fieldset>
+          ${pageTransfer ? `<label><input type="radio" name="mode" value="copy" checked> Copy</label>
+          <label><input type="radio" name="mode" value="move"> Move</label>` : ""}
+          ${AI ? `<label><input type="radio" name="mode" value="ai" ${pageTransfer ? "" : "checked"}> Ask AI</label>` : ""}</fieldset>
+        <div class="jsk-send-section" data-send-journal ${pageTransfer ? "" : "hidden"}>
+          <label class="jsk-send-target">To <select name="target"><option value="">Loading journals…</option></select></label>
+          <label class="jsk-send-new" hidden>New notebook title <input name="title" maxlength="120" autocomplete="off"></label>
+          <fieldset class="jsk-send-choice"><legend>Put them at the</legend>
+            <label><input type="radio" name="position" value="start"> Start</label>
+            <label><input type="radio" name="position" value="end" checked> End</label></fieldset>
+        </div>
+        ${AI ? `<div class="jsk-send-section" data-send-ai hidden>
+          <fieldset class="jsk-send-choice"><legend>App</legend>
+            ${Object.values(AI.APPS).map((a) => `<label><input type="radio" name="app" value="${a.id}"> ${a.name}</label>`).join("")}</fieldset>
+          <label class="jsk-send-target">Ask <select name="preset">${AI.PRESETS.map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`).join("")}</select></label>
+          <label class="jsk-send-prompt">Prompt <textarea name="prompt" rows="5" maxlength="4000"></textarea></label>
+          <p class="jsk-send-hint">${canShare ? "Send opens the share sheet. Pick the app there." : "Send downloads the page images, copies the prompt, and opens the app in a new tab."} Up to ${AI.MAX_PAGES} pages.</p>
+        </div>` : ""}
         <p class="jsk-send-status" role="status" aria-live="polite"></p>
-        <div class="jsk-send-actions"><button type="button" data-send-cancel>Cancel</button><button type="submit" data-send-go>Send</button></div>
+        <div class="jsk-send-actions"><button type="button" data-send-cancel>Cancel</button>${AI && canShare ? '<button type="button" data-send-ai-open hidden>Download + open</button>' : ""}<button type="submit" data-send-go>Send</button></div>
       </form>`;
       const form = dialog.querySelector("form"), grid = dialog.querySelector("[data-send-grid]");
       const say = (text) => (dialog.querySelector(".jsk-send-status").textContent = text);
@@ -1714,13 +1758,78 @@
         newTitle.hidden = select.value !== "__new";
         form.elements.title.required = select.value === "__new";
       };
-      if (presetMode === "move") form.elements.mode.value = "move";
+      if (presetMode === "move" || presetMode === "ai") form.elements.mode.value = presetMode;
+      const go = dialog.querySelector("[data-send-go]");
+      const chosenPages = () => boxes().filter((b) => b.checked).map((b) => Number(b.value));
+      if (AI) {
+        form.elements.app.value = AI.APPS[aiPrefs.app] ? aiPrefs.app : "chatgpt";
+        form.elements.preset.value = AI.preset(aiPrefs.preset).id;
+        let edited = false;
+        const fillPrompt = () => {
+          if (!edited) form.elements.prompt.value = AI.promptFor(form.elements.preset.value, Math.max(1, chosenPages().length));
+        };
+        form.elements.prompt.oninput = () => (edited = true);
+        form.elements.preset.onchange = () => { edited = false; fillPrompt(); };
+        grid.addEventListener("change", fillPrompt);
+        dialog.querySelector("[data-send-all]").addEventListener("click", fillPrompt);
+        fillPrompt();
+      }
+      const appName = () => (AI ? AI.app(form.elements.app.value).name : "");
+      const showMode = () => {
+        const ai = form.elements.mode.value === "ai";
+        dialog.querySelector("[data-send-journal]").hidden = ai;
+        if (AI) dialog.querySelector("[data-send-ai]").hidden = !ai;
+        const alt = dialog.querySelector("[data-send-ai-open]");
+        if (alt) { alt.hidden = !ai; alt.textContent = `Download + open ${appName()}`; }
+        go.textContent = !ai ? "Send" : canShare ? "Share…" : `Open ${appName()}`;
+        say("");
+      };
+      form.addEventListener("change", (event) => { if (["mode", "app"].includes(event.target.name)) showMode(); });
+      showMode();
+      // Everything up to navigator.share runs with no await, so the browser
+      // still counts the tap that started it.
+      function sendToAi(chosen, how) {
+        if (!chosen.length) return say("Choose at least one page.");
+        if (chosen.length > AI.MAX_PAGES) return say(`Choose ${AI.MAX_PAGES} pages or fewer, so the AI can read them.`);
+        const prompt = form.elements.prompt.value.trim();
+        if (!prompt) return say("Write what the AI should do with the pages.");
+        if (disposed || input.isBusy()) return say("Finish the current stroke first.");
+        finishPending();
+        const chatApp = AI.app(form.elements.app.value);
+        try { localStorage.setItem(AI_PREFS, JSON.stringify({ app: chatApp.id, preset: form.elements.preset.value })); } catch { /* optional */ }
+        let files;
+        try {
+          files = chosen.map((n) => {
+            const { type, bytes } = AI.dataUrlToBytes(pageImage(pages[n]));
+            return new File([bytes], AI.fileName(n + 1), { type });
+          });
+        } catch (error) { return say(error.message); }
+        if (how === "share" && AI.canShareFiles(navigator, files)) {
+          go.disabled = true;
+          navigator.share({ files, text: prompt, title: "Journal pages" }).then(
+            () => { dialog.close(); status(AI.doneMessage("share", chatApp.name, files.length)); },
+            (error) => {
+              go.disabled = false;
+              say(error?.name === "AbortError" ? "Share canceled." : `Share failed: ${error?.message || "unknown error"}. Try "Download + open".`);
+            }
+          );
+          return;
+        }
+        files.forEach(downloadFile);
+        const copy = navigator.clipboard?.writeText ? navigator.clipboard.writeText(prompt) : Promise.reject(new Error("no clipboard"));
+        window.open(chatApp.url, "_blank", "noopener");
+        dialog.close();
+        status(AI.doneMessage("open", chatApp.name, files.length));
+        copy.catch(() => status(AI.doneMessage("open", chatApp.name, files.length, false)));
+      }
+      const altOpen = dialog.querySelector("[data-send-ai-open]");
+      if (altOpen) altOpen.onclick = () => sendToAi(chosenPages(), "open");
       dialog.querySelector("[data-send-cancel]").onclick = () => dialog.close();
       dialog.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
       dialog.addEventListener("close", () => dialog.remove());
       document.body.append(dialog);
       dialog.showModal();
-      try {
+      if (pageTransfer) try {
         const targets = await pageTransfer.targets();
         const groups = new Map();
         for (const t of targets) {
@@ -1736,12 +1845,12 @@
       }
       form.onsubmit = async (event) => {
         event.preventDefault();
-        const chosen = boxes().filter((b) => b.checked).map((b) => Number(b.value));
+        const chosen = chosenPages();
+        if (form.elements.mode.value === "ai") return sendToAi(chosen, canShare ? "share" : "open");
         if (!chosen.length) return say("Choose at least one page.");
         if (!select.value) return say("Choose where the pages go.");
         if (disposed || input.isBusy()) return say("Finish the current stroke first.");
         const mode = form.elements.mode.value, position = form.elements.position.value;
-        const go = dialog.querySelector("[data-send-go]");
         go.disabled = true;
         say("Sending…");
         try {
@@ -1817,7 +1926,7 @@
           </div>
           ${selecting ? `<div class="jsk-grid-actions">${confirming
             ? `<span class="jsk-grid-warn">Delete ${count} ${count === 1 ? "page" : "pages"}? This cannot be undone.</span><button type="button" class="danger" data-grid-delete-yes>Delete</button><button type="button" data-grid-delete-no>Keep</button>`
-            : `${pageTransfer ? '<button type="button" class="primary" data-grid-copy>Copy to…</button><button type="button" data-grid-move>Move to…</button>' : ""}<button type="button" data-grid-duplicate>Duplicate</button><button type="button" class="danger" data-grid-delete>Delete</button>`}</div>` : ""}
+            : `${pageTransfer ? '<button type="button" class="primary" data-grid-copy>Copy to…</button><button type="button" data-grid-move>Move to…</button>' : ""}${AI ? '<button type="button" data-grid-ai>Ask AI…</button>' : ""}<button type="button" data-grid-duplicate>Duplicate</button><button type="button" class="danger" data-grid-delete>Delete</button>`}</div>` : ""}
         </div>`;
         sheet.querySelectorAll("[data-grid-page]").forEach((button) => {
           const n = Number(button.dataset.gridPage);
@@ -1839,6 +1948,7 @@
         const need = (run) => () => { if (!picked.size) { status("Select at least one page."); return; } run(); };
         on("[data-grid-copy]", need(() => { sheet.close(); openSendPages({ chosen: chosen(), mode: "copy" }).catch((error) => status(error.message)); }));
         on("[data-grid-move]", need(() => { sheet.close(); openSendPages({ chosen: chosen(), mode: "move" }).catch((error) => status(error.message)); }));
+        on("[data-grid-ai]", need(() => { sheet.close(); openSendPages({ chosen: chosen(), mode: "ai" }).catch((error) => status(error.message)); }));
         on("[data-grid-duplicate]", need(() => {
           const list = chosen();
           if (pages.length + list.length > JournalNotebook.MAX_PAGES) { status(`A journal holds up to ${JournalNotebook.MAX_PAGES} drawing pages.`); return; }
