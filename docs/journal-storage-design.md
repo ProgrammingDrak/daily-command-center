@@ -250,6 +250,17 @@ Rules that the code keeps:
 - DCC Cloud does not get the changes that go to GitHub. Before DCC Cloud is
   used again, it gets the journals of the device (`cloudBehind`).
 - An empty or incomplete list from GitHub never removes a copy on the device.
+- A journal that is deleted while GitHub is the target also goes from DCC
+  Cloud when DCC Cloud is used again (`cloudDeletes`).
+- A token that ended does not lock the person in. The Storage dialog has
+  "Change the repository or the token", and a change to a different target
+  does not need an answer from GitHub.
+- A journal that the new target refuses (too large) stays on the device with
+  a notice. The other journals still go.
+- If a person changed the details of a file on GitHub into a form that DCC
+  cannot read in full (a YAML list on more than one line), DCC does not write
+  over that file.
+- The account is checked before the journals of a device go to DCC Cloud.
 
 ## Open questions
 

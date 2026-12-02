@@ -29,7 +29,7 @@ function fakeGitHub({ repo = REPO, isPrivate = true, branch = "main" } = {}) {
     const { pathname, searchParams } = new URL(url);
     const method = options.method || "GET";
     calls.push({ method, path: pathname, headers: options.headers, cache: options.cache });
-    if (failNext) { const out = failNext; failNext = null; return json(out.status, out.body || {}, out.headers); }
+    if (failNext && (!failNext.method || failNext.method === method)) { const out = failNext; failNext = null; return json(out.status, out.body || {}, out.headers); }
     if (options.headers.Authorization !== `Bearer ${TOKEN}`) return json(401, { message: "Bad credentials" });
     if (!pathname.startsWith(`/repos/${repo}`)) return json(404, { message: "Not Found" });
     const rest = pathname.slice(`/repos/${repo}`.length);
@@ -72,7 +72,7 @@ function fakeGitHub({ repo = REPO, isPrivate = true, branch = "main" } = {}) {
   }
   return {
     fetch, files, calls,
-    failOnce: (status, body, headers) => { failNext = { status, body, headers }; },
+    failOnce: (status, body, headers, method) => { failNext = { status, body, headers, method }; },
     text: (file) => Buffer.from(files.get(file).content, "base64").toString("utf8"),
     set: (file, text) => files.set(file, { sha: sha(), content: Buffer.from(text).toString("base64") })
   };
@@ -160,6 +160,28 @@ test("journal life cycle in the repository", async (t) => {
     await rejects(racing.write({ slug: DAY, frontmatter: {}, body: "Mine", hash }), 409);
     assert.match(hub.text(`${DAY}.md`), /Second device$/);
     hash = (await gh.read(DAY)).hash;
+  });
+
+  await t.test("a refusal that is not about this journal is tried again", async () => {
+    // GitHub can answer 409 when a different file changed at the same moment.
+    hub.failOnce(409, { message: "is at abc but expected def" }, {}, "PUT");
+    const out = await gh.write({ slug: DAY, frontmatter: { type: "journal" }, body: "After the retry", hash });
+    assert.match(hub.text(`${DAY}.md`), /After the retry$/);
+    hash = out.hash;
+  });
+
+  await t.test("details that DCC cannot read in full are never written over", async () => {
+    const slug = "journal/2026/2026-11-01";
+    const byHand = "---\ntitle: Hand made\ntags:\n  - one\n  - two\n---\nText";
+    hub.set(`${slug}.md`, byHand);
+    assert.equal(GitHub.decodeNote(byHand).partial, true);
+    const node = await gh.read(slug);
+    assert.equal(node.body, "Text");
+    await rejects(gh.write({ slug, frontmatter: node.frontmatter, body: "New text", hash: node.hash }), 400);
+    assert.equal(hub.text(`${slug}.md`), byHand);
+    assert.equal(Object.getPrototypeOf(GitHub.decodeNote("---\n__proto__: {\"x\":1}\n---\n").frontmatter), Object.prototype);
+    assert.equal(GitHub.decodeNote("---\n__proto__: {\"x\":1}\n---\n").frontmatter.x, undefined);
+    await gh.remove(slug);
   });
 
   await t.test("a notebook keeps an address that a device made offline", async () => {
@@ -307,9 +329,23 @@ test("the Library keeps the token on the device and never sends it to DCC", () =
   // A copy is replaced only when the target still has the version that this
   // device last saw, and the write is a compare-and-swap on that version.
   assert.match(carry, /if \(base\[record\.slug\] && remote\.hash === base\[record\.slug\]\) \{[^}]*to\.write\(\{ \.\.\.record, hash: remote\.hash \}\)/);
-  assert.ok(choose.indexOf('drafts.setMeta("cloudBase"') < choose.indexOf("Targets.saveSettings(api, next)"));
+  assert.ok(choose.indexOf('drafts.setMeta("cloudBehind", true)') > choose.indexOf("Targets.saveSettings(api, next)"));
   // The Library opens when the browser refuses the offline shell.
   assert.match(workspace, /serviceWorker\.register\("\/library-sw\.js"\)\.catch\(\(\) => null\)/);
+  assert.match(workspace, /if \(base\[record\.slug\] && record\.hash === base\[record\.slug\]\) return false;/);
+  // A journal that the target refuses stays on the device with a notice.
+  assert.match(carry, /if \(!\[400, 413\]\.includes\(error\.status\)\) throw error;\s*await drafts\.markConflict/);
+  // The account is checked before this device's journals go to DCC Cloud.
+  const catchUp = workspace.slice(workspace.indexOf("async function catchUpCloud("), workspace.indexOf("async function rememberCloudDelete("));
+  assert.ok(catchUp.indexOf("await checkAccount();") > 0 && catchUp.indexOf("await checkAccount();") < catchUp.indexOf("await carryTo("));
+  const resolve = workspace.slice(workspace.indexOf("async function resolveTarget("), workspace.indexOf("async function useMedia("));
+  assert.ok(resolve.indexOf("if (!sameAccount(me))") > 0 && resolve.indexOf("if (!sameAccount(me))") < resolve.indexOf("catchUpCloud()"));
+  // A delete made with GitHub as the target also goes to DCC Cloud later.
+  assert.match(workspace, /if \(target\.id === "github"\) await rememberCloudDelete\(slug\);/);
+  // A dead token does not lock the person in: the form opens again, and a
+  // change of target does not need an answer from GitHub.
+  assert.match(workspace, /"Change the repository or the token"/);
+  assert.match(choose, /if \(!\(target\.id === "github" && \[401, 403, 404\]\.includes\(error\.status\)\)\) throw error;/);
   // An empty GitHub list never removes the copies on this device.
   assert.match(workspace, /const trusted = target\.id !== "github" \|\| nodes\.length > 0;/);
   // The page and the offline shell load the GitHub target before the target list.

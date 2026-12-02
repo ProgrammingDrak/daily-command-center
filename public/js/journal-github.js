@@ -76,16 +76,20 @@
     if (!close) return { frontmatter: {}, body: source };
     const headEnd = open[0].length - 1 + close.index;
     const frontmatter = {};
+    // `partial`: the block has a line that is not `key: value` (for example, a
+    // YAML list on more than one line). A write would lose it.
+    let partial = false;
     for (const line of source.slice(open[0].length, headEnd).split(/\r?\n/)) {
       const match = /^("(?:[^"\\]|\\.)*"|[^:\s][^:]*):\s?(.*)$/.exec(line);
-      if (!match) continue;
+      if (!match) { if (line.trim()) partial = true; continue; }
       let key = match[1];
       if (key[0] === '"') { try { key = JSON.parse(key); } catch { /* keep the text */ } }
+      if (key === "__proto__") { partial = true; continue; }
       let value = match[2];
       try { value = JSON.parse(match[2]); } catch { value = match[2].trim(); }
       frontmatter[key] = value;
     }
-    return { frontmatter, body: source.slice(headEnd + close[0].length) };
+    return { frontmatter, body: source.slice(headEnd + close[0].length), ...(partial ? { partial } : {}) };
   }
   async function normalize(slug, frontmatter, body) {
     if (!isSlug(slug)) throw fail("This address is not a day journal or a notebook", 400);
@@ -179,11 +183,11 @@
       // GitHub leaves out the content of a file larger than 1 MB.
       let content = found.content;
       if (!content && found.size > 0) content = (await call("GET", `/repos/${repo}/git/blobs/${found.sha}`)).content;
-      const { frontmatter, body } = decodeNote(fromBase64(content));
+      const { frontmatter, body, partial } = decodeNote(fromBase64(content));
       const fm = { ...frontmatter, type: "journal" };
       const node = { slug, frontmatter: fm, body, hash: await hashOf(fm, body) };
       remember(found.sha, node);
-      return { sha: found.sha, node };
+      return { sha: found.sha, node, partial: partial === true };
     }
     async function put(slug, frontmatter, body, sha) {
       const { node, text } = await normalize(slug, frontmatter, body);
@@ -205,18 +209,25 @@
       }
       return { slug, node: current.node, created: false };
     }
+    const unreadable = () =>
+      fail("The details of this journal were changed on GitHub in a form that DCC cannot keep. Write them as one key: value on each line", 400);
     async function write(record) {
       if (typeof record.hash !== "string" || !record.hash) throw fail("expectedHash required", 400);
-      const current = await file(record.slug);
-      if (!current) throw fail("not found", 404);
-      if (current.node.hash !== record.hash) throw fail("conflict", 409, { currentHash: current.node.hash });
-      // GitHub refuses the write if the file changed after the read.
-      try {
-        const node = await put(record.slug, record.frontmatter, record.body, current.sha);
-        return { slug: node.slug, hash: node.hash };
-      } catch (error) {
-        if (error.status === 422) throw fail("conflict", 409);
-        throw error;
+      // GitHub can refuse a write when a different file changed at the same
+      // moment. If this journal is the same after that, the write is tried again.
+      for (let attempt = 0; ; attempt++) {
+        const current = await file(record.slug);
+        if (!current) throw fail("not found", 404);
+        if (current.node.hash !== record.hash) throw fail("conflict", 409, { currentHash: current.node.hash });
+        if (current.partial) throw unreadable();
+        // GitHub refuses the write if the file changed after the read.
+        try {
+          const node = await put(record.slug, record.frontmatter, record.body, current.sha);
+          return { slug: node.slug, hash: node.hash };
+        } catch (error) {
+          if (error.status !== 409 && error.status !== 422) throw error;
+          if (attempt >= 2) throw fail("conflict", 409);
+        }
       }
     }
 
@@ -296,6 +307,7 @@
           const current = await file(target);
           if (!current) throw fail("target journal not found", 404);
           if (expectedHash && current.node.hash !== expectedHash) throw fail("conflict", 409, { currentHash: current.node.hash });
+          if (current.partial) throw unreadable();
           let body;
           try { body = notebook.insertPages(current.node.body || "", pages, position); }
           catch (error) { throw fail(error.message, 400); }
