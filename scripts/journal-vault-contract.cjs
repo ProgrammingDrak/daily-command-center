@@ -207,6 +207,14 @@ async function storeContract(t, makeStore) {
     const laptop = await relay.relayList(USER, LAPTOP.id);
     assert.deepEqual([laptop.wanted, laptop.ready, laptop.waiting], [[], [], 1]);
     assert.equal(await relay.relayRead(USER, hash), null, "no bytes before the upload");
+    // The slot facts have no bytes. The route reads them before it accepts an upload.
+    assert.deepEqual(await relay.relaySlot(USER, hash), { filled: false, bytes: file.length });
+    assert.equal(await relay.relaySlot(USER, otherHash), null);
+    assert.equal(await relay.relaySlot(1, hash), null);
+    // A photo larger than the relay limit gets no slot.
+    const bigHash = "b".repeat(64);
+    await relay.putMedia(USER, { hash: bigHash, name: "big.jpg", mime: "image/jpeg", bytes: 25 * 1024 * 1024 + 1 }, null, PHONE);
+    assert.deepEqual(await relay.relayRequest(USER, [bigHash], LAPTOP), { requested: 0 });
 
     // The server checks the bytes: wrong content, wrong size, and no request are refused.
     await assert.rejects(relay.relayPut(USER, hash, Buffer.from("x".repeat(file.length)), PHONE), (e) => e.statusCode === 400 && e.code === "hash_mismatch");
@@ -216,6 +224,7 @@ async function storeContract(t, makeStore) {
     assert.equal(await relay.relayUsage(USER), 0);
 
     assert.deepEqual(await relay.relayPut(USER, hash, file, PHONE), { stored: true });
+    assert.deepEqual(await relay.relaySlot(USER, hash), { filled: true, bytes: file.length });
     assert.deepEqual(await relay.relayPut(USER, hash, file, PHONE), { stored: false }, "a second upload changes nothing");
     assert.equal(await relay.relayUsage(USER), file.length);
     const ready = (await relay.relayList(USER, LAPTOP.id)).ready;
@@ -243,9 +252,16 @@ async function storeContract(t, makeStore) {
     clock += 6 * 24 * 60 * 60 * 1000;
     assert.deepEqual(await relay.relayRead(USER, hash), file);
     clock += 2 * 24 * 60 * 60 * 1000;
+    // Expired bytes do not count, also before the purge removes them.
     assert.equal(await relay.relayRead(USER, hash), null);
     assert.equal(await relay.relayUsage(USER), 0);
+    assert.equal(await relay.relaySlot(USER, hash), null);
+    await relay.relayPurge();
+    assert.equal(await relay.relayUsage(USER), 0);
     assert.equal((await relay.relayList(USER, LAPTOP.id)).waiting, 1, "the open request is still there");
+    // The expired address can be asked for again.
+    assert.deepEqual(await relay.relayRequest(USER, [hash], LAPTOP), { requested: 1 });
+    assert.equal(await relay.relayRemove(USER, hash), true);
     clock += 23 * 24 * 60 * 60 * 1000;
     assert.equal((await relay.relayList(USER, LAPTOP.id)).waiting, 0);
   });

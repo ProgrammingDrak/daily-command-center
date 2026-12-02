@@ -200,6 +200,13 @@ Rules that the code keeps:
 - Each query is scoped by the account. The device id only decides which list a
   request shows in. It is not a security boundary inside one account.
 - The holder's Library must be open for the file to move.
+- One account moves one relay file at a time. A second request gets 429 with
+  the code `relay_busy`, and the device tries again in the next pass.
+- The server reads the slot before it reads an upload. No request, a filled
+  slot, or a body larger than the photo: the body is not read.
+- A device does not send a full file on a cellular or data-saver connection.
+- Expired bytes do not count in the quota. The server removes them when it
+  starts and one time each hour.
 
 ## Phase 3: connect GitHub
 

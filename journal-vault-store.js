@@ -267,11 +267,21 @@ function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_Q
       purge();
       let requested = 0;
       for (const hash of cleanHashes(hashes)) {
-        if (!mediaOf(id, hash) || slots.has(`${id}\n${hash}`) || slotsOf(id).length >= RELAY_OPEN_MAX) continue;
+        const photo = mediaOf(id, hash);
+        if (!photo || photo.bytes > RELAY_FILE_MAX_BYTES || slots.has(`${id}\n${hash}`) || slotsOf(id).length >= RELAY_OPEN_MAX) continue;
         slots.set(`${id}\n${hash}`, { hash, requestedBy: from.id, data: null, size: 0, expiresAt: now() + RELAY_REQUEST_DAYS * DAY_MS });
         requested++;
       }
       return { requested };
+    },
+    async relayPurge() {
+      purge();
+    },
+    // The state of one slot, with no bytes. The route reads this before it accepts an upload.
+    async relaySlot(userId, hash) {
+      purge();
+      const id = userOf(userId), slot = slots.get(`${id}\n${hash}`);
+      return slot ? { filled: !!slot.data, bytes: mediaOf(id, hash).bytes } : null;
     },
     async relayList(userId, deviceId) {
       const id = userOf(userId);
@@ -383,8 +393,9 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
   const at = (addMs = 0) => new Date(now() + addMs);
   // Expired slots of every account are removed. The index makes this a small query.
   const purgeRelay = (db) => db.query("DELETE FROM journal_relay_slots WHERE expires_at <= $1", [at()]);
+  // Expired bytes do not count, also before the purge removes them.
   const relayUsageWith = async (db, id) =>
-    Number((await db.query("SELECT COALESCE(SUM(size),0) AS total FROM journal_relay_slots WHERE user_id=$1", [id])).rows[0].total);
+    Number((await db.query("SELECT COALESCE(SUM(size),0) AS total FROM journal_relay_slots WHERE user_id=$1 AND expires_at > $2", [id, at()])).rows[0].total);
   // Copies that were stored before object storage was configured stay readable.
   const olderBlobs = blobs.kind === "database" ? null : createDatabaseBlobs(pool);
   const mediaQuota = mediaQuotaBytes || (blobs.kind === "object" ? MEDIA_QUOTA_BYTES : MEDIA_QUOTA_DB_BYTES);
@@ -486,9 +497,16 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
         "DELETE FROM journal_media_holders WHERE user_id=$1 AND hash=$2 AND device_id=$3", [userOf(userId), String(hash), String(deviceId)]);
       return rowCount > 0;
     },
-    async relayUsage(userId) {
+    relayUsage: (userId) => relayUsageWith(pool, userOf(userId)),
+    async relayPurge() {
       await purgeRelay(pool);
-      return relayUsageWith(pool, userOf(userId));
+    },
+    async relaySlot(userId, hash) {
+      const { rows } = await pool.query(`
+        SELECT (s.data IS NOT NULL) AS filled, m.bytes FROM journal_relay_slots s
+        JOIN journal_media m ON m.user_id=s.user_id AND m.hash=s.hash
+        WHERE s.user_id=$1 AND s.hash=$2 AND s.expires_at > $3`, [userOf(userId), String(hash), at()]);
+      return rows[0] ? { filled: rows[0].filled, bytes: Number(rows[0].bytes) } : null;
     },
     relayQuota: relayQuotaBytes,
     async relayRequest(userId, hashes, device) {
@@ -496,27 +514,27 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
       if (!wanted.length) return { requested: 0 };
       return transaction(async (db) => {
         await db.query("SELECT pg_advisory_xact_lock($1, $2)", [MEDIA_LOCK, id]);
-        await purgeRelay(db);
+        // An expired slot of this account is removed here, so its address can be asked for again.
+        await db.query("DELETE FROM journal_relay_slots WHERE user_id=$1 AND expires_at <= $2", [id, at()]);
         const open = Number((await db.query("SELECT COUNT(*) AS n FROM journal_relay_slots WHERE user_id=$1", [id])).rows[0].n);
         // Only photos of this account get a slot. The limit keeps the list small.
         const { rowCount } = await db.query(`
           INSERT INTO journal_relay_slots (user_id, hash, requested_by, requested_at, expires_at)
           SELECT m.user_id, m.hash, $3, $4, $5 FROM journal_media m
-          WHERE m.user_id=$1 AND m.hash = ANY($2::text[])
+          WHERE m.user_id=$1 AND m.hash = ANY($2::text[]) AND m.bytes <= $7
           ORDER BY m.hash LIMIT $6
           ON CONFLICT (user_id, hash) DO NOTHING`,
-          [id, wanted, from.id, at(), at(RELAY_REQUEST_DAYS * DAY_MS), Math.max(0, RELAY_OPEN_MAX - open)]);
+          [id, wanted, from.id, at(), at(RELAY_REQUEST_DAYS * DAY_MS), Math.max(0, RELAY_OPEN_MAX - open), RELAY_FILE_MAX_BYTES]);
         return { requested: rowCount };
       });
     },
     async relayList(userId, deviceId) {
       const id = userOf(userId);
-      await purgeRelay(pool);
       // The bytes are never selected here.
       const { rows } = await pool.query(`
         SELECT s.hash, s.requested_by, s.size, (s.data IS NOT NULL) AS filled, m.name, m.mime, m.bytes, m.width, m.height
         FROM journal_relay_slots s JOIN journal_media m ON m.user_id=s.user_id AND m.hash=s.hash
-        WHERE s.user_id=$1 ORDER BY s.requested_at, s.hash`, [id]);
+        WHERE s.user_id=$1 AND s.expires_at > $2 ORDER BY s.requested_at, s.hash`, [id, at()]);
       return {
         wanted: rows.filter((r) => !r.filled && r.requested_by !== deviceId).map((r) => ({ hash: r.hash, bytes: Number(r.bytes) })),
         ready: rows.filter((r) => r.filled && r.requested_by === deviceId).map((r) =>
@@ -528,11 +546,10 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
       const id = userOf(userId), from = normalizeDevice(device);
       return transaction(async (db) => {
         await db.query("SELECT pg_advisory_xact_lock($1, $2)", [MEDIA_LOCK, id]);
-        await purgeRelay(db);
         const slot = (await db.query(`
           SELECT (s.data IS NOT NULL) AS filled, m.bytes FROM journal_relay_slots s
           JOIN journal_media m ON m.user_id=s.user_id AND m.hash=s.hash
-          WHERE s.user_id=$1 AND s.hash=$2 FOR UPDATE OF s`, [id, String(hash)])).rows[0];
+          WHERE s.user_id=$1 AND s.hash=$2 AND s.expires_at > $3 FOR UPDATE OF s`, [id, String(hash), at()])).rows[0];
         if (!slot) return { missing: true };
         if (slot.filled) return { stored: false };
         checkRelayFile(String(hash), bytes, slot.bytes);

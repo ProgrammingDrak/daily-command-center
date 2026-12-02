@@ -126,6 +126,41 @@ test("a full relay refuses the file with a code that the device understands", as
   assert.match(read("public/js/journal-media.js"), /error\.data\?\.code === "relay_quota"/);
 });
 
+test("one account moves one relay file at a time", async (t) => {
+  const { call, store, close } = await server();
+  t.after(close);
+  await store.putMedia(1, { hash: HASH, name: "full.jpg", mime: "image/jpeg", bytes: FILE.length }, null, PHONE);
+  await call("POST", "/relay/requests", { json: { hashes: [HASH], deviceId: LAPTOP.id } });
+  assert.deepEqual((await call("PUT", `/relay/${HASH}`, { form: fileForm(FILE) })).body, { stored: true });
+  assert.deepEqual((await call("PUT", `/relay/${HASH}`, { form: fileForm(FILE) })).body, { stored: false }, "a filled slot does not read the body again");
+  // A slow read holds the account. The second request gets 429 and a code.
+  const readNow = store.relayRead;
+  store.relayRead = async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return readNow(...args);
+  };
+  const both = await Promise.all([call("GET", `/relay/${HASH}`), call("GET", `/relay/${HASH}`)]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 429]);
+  assert.equal(both.find((r) => r.status === 429).body.code, "relay_busy");
+  // A different account is not held.
+  const [mine, other] = await Promise.all([call("GET", `/relay/${HASH}`), call("GET", `/relay/${HASH}`, { user: 2 })]);
+  assert.deepEqual([mine.status, other.status], [200, 404]);
+  assert.equal((await call("GET", `/relay/${HASH}`)).status, 200, "the hold ends with the request");
+});
+
+test("an upload that is too large for the photo is refused before the body is read", async (t) => {
+  const { call, store, close } = await server();
+  t.after(close);
+  await store.putMedia(1, { hash: HASH, name: "full.jpg", mime: "image/jpeg", bytes: FILE.length }, null, PHONE);
+  await call("POST", "/relay/requests", { json: { hashes: [HASH], deviceId: LAPTOP.id } });
+  const large = await call("PUT", `/relay/${HASH}`, { form: fileForm(Buffer.alloc(FILE.length + 8192)) });
+  assert.equal(large.status, 400);
+  assert.equal(large.body.code, "hash_mismatch");
+  const route = read("routes/journal-vault.js");
+  const put = route.slice(route.indexOf("app.put(`${PREFIX}/relay/:hash`"));
+  assert.ok(put.indexOf("store.relaySlot(userId, hash)") < put.indexOf("readRelayForm(req, res)"));
+});
+
 test("relay limits and schema", () => {
   assert.equal(cloud.RELAY_FILE_MAX_BYTES, 25 * 1024 * 1024);
   assert.equal(cloud.RELAY_SLOT_DAYS, 7);

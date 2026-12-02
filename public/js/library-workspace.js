@@ -1115,7 +1115,13 @@
           if (one.length) lines.push(JournalMedia.safetyLine(one.length, one.every((m) => media.has(m.hash))));
           if (away) lines.push(`${away} ${away === 1 ? "photo shows" : "photos show"} as a reduced copy here. The full file is on a different device`);
           if (lines.length) photoFact.append(make("small", "lr-storage-usage", lines.join(". ")));
-          const missing = cloud.media.filter((m) => !media.has(m.hash) && m.holders.length).map((m) => m.hash);
+          const awayFiles = cloud.media.filter((m) => !media.has(m.hash) && m.holders.length);
+          // The relay takes 100 files in one request, of 25 MB or less each.
+          const missing = awayFiles.filter((m) => m.bytes <= JournalMedia.RELAY_FILE_MAX_BYTES).slice(0, 100).map((m) => m.hash);
+          const large = awayFiles.filter((m) => m.bytes > JournalMedia.RELAY_FILE_MAX_BYTES).length;
+          if (large)
+            photoFact.append(make("small", "lr-storage-usage",
+              `${large} ${large === 1 ? "photo is" : "photos are"} larger than 25 MB. Use Export all on the device that has ${large === 1 ? "it" : "them"}`));
           if (missing.length) {
             // The offer to add a holder: this device asks for the full files.
             const get = make("button", "lr-button", missing.length === 1 ? "Get the full file on this device" : `Get the ${missing.length} full files on this device`);

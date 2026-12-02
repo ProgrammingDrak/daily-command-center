@@ -11,6 +11,8 @@
   "use strict";
   const LOWRES_MAX_BYTES = 500 * 1024;
   const ORIGINAL_MAX_BYTES = 50 * 1024 * 1024;
+  // A larger file does not go through the relay. It moves with "Export all".
+  const RELAY_FILE_MAX_BYTES = 25 * 1024 * 1024;
   const REMOTE = "/api/journal-vault/media/";
   const RELAY = "/api/journal-vault/relay";
   const WRITE = { "X-DCC-Journal": "1" };
@@ -79,6 +81,8 @@
     const records = new Map(); // hash -> record without the blobs
     // Photos that DCC Cloud refused in this visit. They are sent again after a reload.
     const refused = new Set();
+    // Relay items that failed in this visit. They are tried again after a reload.
+    const relaySkip = new Set();
     function open() {
       opening = opening || new Promise((resolve, reject) => {
         const req = root.indexedDB.open(name, 1);
@@ -184,41 +188,64 @@
       const me = await device();
       const state = await request(RELAY + "?device=" + encodeURIComponent(me.id));
       out.waiting = state.waiting;
-      for (const item of state.wanted) {
-        if (out.full) break;
-        const record = await store("readonly", (files) => files.get(item.hash));
-        if (!record?.full || record.full.size > state.fileMaxBytes) continue;
-        const form = new FormData();
-        form.append("deviceId", me.id);
-        form.append("file", record.full, "file");
+      // First get the files that are ready for this device. Each item has its
+      // own error handling, so one bad item does not stop the others.
+      for (const item of state.ready) {
+        if (relaySkip.has(item.hash)) continue;
         try {
-          if ((await request(`${RELAY}/${item.hash}`, { method: "PUT", headers: WRITE, body: form })).stored) out.sent++;
-        } catch (error) {
-          if (error.status === 413 && error.data?.code === "relay_quota") out.full = true;
-          else if (![400, 404, 413].includes(error.status)) throw error;
+          // The file is here from an earlier pass. Only the slot is left to remove.
+          if (!records.get(item.hash)?.held) {
+            const res = await root.fetch(`${RELAY}/${item.hash}`, { credentials: "same-origin", cache: "no-store" });
+            if (!res.ok) continue;
+            const buffer = await res.arrayBuffer();
+            // The bytes must be the photo. A wrong file is not stored.
+            if (hex(await root.crypto.subtle.digest("SHA-256", buffer)) === item.hash) {
+              const full = new Blob([buffer], { type: /^image\//.test(item.mime) ? item.mime : "application/octet-stream" });
+              const known = await store("readonly", (files) => files.get(item.hash));
+              const lowres = known?.lowres || (await reduce(full).catch(() => null))?.blob || null;
+              const record = {
+                hash: item.hash, name: item.name, mime: item.mime, bytes: item.bytes, width: item.width, height: item.height,
+                ...known, full, lowres, addedAt: known?.addedAt || Date.now(),
+                // Not synced: the next sync adds this device to the holders list.
+                synced: false
+              };
+              await store("readwrite", (files) => files.put(record));
+              remember(record);
+              out.received++;
+            }
+          }
+          // The slot is removed after the file is stored, or when the file is wrong.
+          await request(`${RELAY}/${item.hash}`, { method: "DELETE", headers: WRITE });
+        } catch {
+          // The slot stays on the server. This visit does not download it again.
+          relaySkip.add(item.hash);
         }
       }
-      for (const item of state.ready) {
-        const res = await root.fetch(`${RELAY}/${item.hash}`, { credentials: "same-origin", cache: "no-store" });
-        if (!res.ok) continue;
-        const buffer = await res.arrayBuffer();
-        // The bytes must be the photo. A wrong file is not stored.
-        if (hex(await root.crypto.subtle.digest("SHA-256", buffer)) === item.hash) {
-          const full = new Blob([buffer], { type: /^image\//.test(item.mime) ? item.mime : "application/octet-stream" });
-          const known = await store("readonly", (files) => files.get(item.hash));
-          const lowres = known?.lowres || (await reduce(full).catch(() => null))?.blob || null;
-          const record = {
-            hash: item.hash, name: item.name, mime: item.mime, bytes: item.bytes, width: item.width, height: item.height,
-            ...known, full, lowres, addedAt: known?.addedAt || Date.now(),
-            // Not synced: the next sync adds this device to the holders list.
-            synced: false
-          };
-          await store("readwrite", (files) => files.put(record));
-          remember(record);
-          out.received++;
+      // Then send the full files that a different device asked for. A large
+      // upload is not started on a connection that the person pays for by size.
+      const link = root.navigator?.connection;
+      if (link?.saveData || link?.type === "cellular") return out;
+      let held = state.usage.bytes;
+      for (const item of state.wanted) {
+        if (relaySkip.has(item.hash)) continue;
+        try {
+          const record = await store("readonly", (files) => files.get(item.hash));
+          if (!record?.full || record.full.size > state.fileMaxBytes) continue;
+          // The relay has no space for this file now. It goes in a later pass.
+          if (held + record.full.size > state.usage.quota) { out.full = true; continue; }
+          const form = new FormData();
+          form.append("deviceId", me.id);
+          form.append("file", record.full, "file");
+          if ((await request(`${RELAY}/${item.hash}`, { method: "PUT", headers: WRITE, body: form })).stored) {
+            out.sent++;
+            held += record.full.size;
+          }
+        } catch (error) {
+          if (error.status === 413 && error.data?.code === "relay_quota") out.full = true;
+          // A refused file is not sent again in this visit.
+          else if ([400, 413].includes(error.status)) relaySkip.add(item.hash);
+          else if (![404, 429].includes(error.status)) relaySkip.add(item.hash);
         }
-        // The slot is removed in the two cases, so the server holds the bytes no longer.
-        await request(`${RELAY}/${item.hash}`, { method: "DELETE", headers: WRITE }).catch(() => {});
       }
       return out;
     }
@@ -240,5 +267,5 @@
     return { ready, src, add, sync, want, relay, list, stats, exportFiles, has: (hash) => !!records.get(hash)?.held };
   }
 
-  return { create, fit, deviceLabel, exportName, safetyLine, RELAY, LOWRES_MAX_BYTES, ORIGINAL_MAX_BYTES, HASH_RE, REMOTE };
+  return { create, fit, deviceLabel, exportName, safetyLine, RELAY, RELAY_FILE_MAX_BYTES, LOWRES_MAX_BYTES, ORIGINAL_MAX_BYTES, HASH_RE, REMOTE };
 });

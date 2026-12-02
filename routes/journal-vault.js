@@ -215,6 +215,20 @@ module.exports = function mount(app, ctx = {}) {
     return String(value);
   };
 
+  // A relay file is large. One account moves one file at a time, so a few
+  // requests cannot fill the server's memory.
+  const moving = new Set();
+  const oneAtATime = (run) => async (req, res, userId) => {
+    if (moving.has(userId)) return res.status(429).set("Retry-After", "5").json({ error: "One file at a time. Try again", code: "relay_busy" });
+    moving.add(userId);
+    try { await run(req, res, userId); }
+    finally { moving.delete(userId); }
+  };
+  // Expired bytes are removed when the server starts and then one time each hour.
+  const purgeRelay = () => Promise.resolve().then(() => store.relayPurge()).catch((error) => console.error("[journal-vault] relay purge:", error.message));
+  purgeRelay();
+  setInterval(purgeRelay, 60 * 60 * 1000).unref();
+
   app.get(`${PREFIX}/relay`, route(async (req, res, userId) => {
     const list = await store.relayList(userId, deviceOf(req.query.device));
     res.json({ ...list, usage: { bytes: await store.relayUsage(userId), quota: store.relayQuota }, fileMaxBytes: cloud.RELAY_FILE_MAX_BYTES });
@@ -225,16 +239,23 @@ module.exports = function mount(app, ctx = {}) {
     res.json(await store.relayRequest(userId, b.hashes, { id: deviceOf(b.deviceId), label: "" }));
   }, { write: true }));
 
-  app.put(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
+  app.put(`${PREFIX}/relay/:hash`, route(oneAtATime(async (req, res, userId) => {
     const hash = hashOf(req);
+    // The body is read only when a device asked for this photo and the size is correct.
+    const slot = await store.relaySlot(userId, hash);
+    if (!slot) return res.status(404).json({ error: "No device asked for this photo" });
+    if (slot.filled) return res.json({ stored: false });
+    const length = Number(req.get("content-length"));
+    if (!Number.isFinite(length) || length > slot.bytes + 4096)
+      return res.status(400).json({ error: "The file is not the photo that was asked for", code: "hash_mismatch" });
     await readRelayForm(req, res);
     const out = await store.relayPut(userId, hash, req.file?.buffer || null, { id: deviceOf(req.body?.deviceId), label: "" });
     if (out.missing) return res.status(404).json({ error: "No device asked for this photo" });
     res.json(out);
-  }, { write: true }));
+  }), { write: true }));
 
   // The bytes are sent as a download, never as a page or a picture.
-  app.get(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
+  app.get(`${PREFIX}/relay/:hash`, route(oneAtATime(async (req, res, userId) => {
     const bytes = await store.relayRead(userId, hashOf(req));
     if (!bytes) return res.status(404).json({ error: "not found" });
     res.set({
@@ -242,7 +263,7 @@ module.exports = function mount(app, ctx = {}) {
       "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Disposition": "attachment"
     });
     res.send(bytes);
-  }));
+  })));
 
   app.delete(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
     if (!(await store.relayRemove(userId, hashOf(req)))) return res.status(404).json({ error: "not found" });
