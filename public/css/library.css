@@ -907,3 +907,32 @@
 
 /* A note under a storage fact, such as the photo safety line. */
 .lr-storage-facts dd small { display: block; margin-top: 4px; }
+
+/* Storage dialog: the form to connect a GitHub repository. */
+.lr-dialog .lr-github-form {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.35));
+  border-radius: 10px;
+}
+.lr-dialog .lr-github-form[hidden] {
+  display: none;
+}
+.lr-dialog .lr-github-form .lr-sub {
+  margin: 0;
+}
+.lr-dialog .lr-github-field {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+.lr-dialog .lr-github-field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 16px;
+  box-sizing: border-box;
+}

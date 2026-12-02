@@ -217,6 +217,51 @@ Rules that the code keeps:
 - Keep the repo under about 1 GB: only text, drawings, manifests and low-res
   copies go there.
 
+### Build status: connect GitHub
+
+Built for accounts that do not have the personal vault. The owner's vault is not changed.
+
+| Part | Where | State |
+|---|---|---|
+| Sync target "Your own GitHub repository" | `public/js/journal-github.js`, `journal-targets.js` | Built |
+| Connect form | Storage dialog: repository and token | Built |
+| File format | `journal/2026/2026-12-03.md`, frontmatter as `key: <JSON value>` lines | Built |
+| First copy | Each journal of the device goes to the repository before the target changes | Built |
+| Create a repository from DCC | Later | Not built. The person makes a private repository |
+| GitHub OAuth app | Later | Not built. A fine-grained token is used |
+| Photos in the repository | Later | Not built. Photos stay on the device and in "Export all" |
+
+Rules that the code keeps:
+
+- The browser sends journals to `api.github.com` only. No journal and no token
+  goes to the DCC server on this path.
+- The DCC server has no GitHub value and no new table. For the server, the
+  account is "This device only". The connection is a fact of each device, so
+  each device connects one time.
+- The token is in the device's own Library store. It is removed when the
+  person chooses a different target.
+- A public or archived repository is refused.
+- The hash of a journal is the same in DCC Cloud and in GitHub.
+- A write sends the file version that the device read. GitHub refuses the
+  write if a second device changed the file. The Library shows the conflict.
+- No copy is replaced when a target changes. If the two sides have different
+  versions, the journal gets the conflict notice and the person chooses.
+- The old target's copies are never deleted. Git also keeps each old version.
+- DCC Cloud does not get the changes that go to GitHub. Before DCC Cloud is
+  used again, it gets the journals of the device (`cloudBehind`).
+- An empty or incomplete list from GitHub never removes a copy on the device.
+- A journal that is deleted while GitHub is the target also goes from DCC
+  Cloud when DCC Cloud is used again (`cloudDeletes`).
+- A token that ended does not lock the person in. The Storage dialog has
+  "Change the repository or the token", and a change to a different target
+  does not need an answer from GitHub.
+- A journal that the new target refuses (too large) stays on the device with
+  a notice. The other journals still go.
+- If a person changed the details of a file on GitHub into a form that DCC
+  cannot read in full (a YAML list on more than one line), DCC does not write
+  over that file.
+- The account is checked before the journals of a device go to DCC Cloud.
+
 ## Open questions
 
 - Which devices count as holders when an account has shared devices (for
