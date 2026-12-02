@@ -185,7 +185,7 @@ test("device helpers: reduced size, device name, export name", () => {
 
 test("the full file stays on the device: only the reduced copy is in the upload", () => {
   const source = read("public/js/journal-media.js");
-  const sync = source.slice(source.indexOf("async function sync()"), source.indexOf("const list ="));
+  const sync = source.slice(source.indexOf("async function sync()"), source.indexOf("async function want("));
   assert.match(sync, /form\.append\("lowres", record\.lowres/);
   assert.doesNotMatch(sync, /record\.full[,)]/, "the full file is never put in a request");
   assert.doesNotMatch(source, /api\/vault\//, "this module never talks to the personal vault");
@@ -221,7 +221,7 @@ test("the Library uses the device store for accounts without the vault", () => {
   assert.match(read("public/js/journal-sketchbook.js"), /window\.DCCJournalMedia\?\.src\?\.\(hash\) \|\| "\/api\/vault\/media\/" \+ hash \+ "\?variant=auto"/);
   assert.equal((read("public/js/journal-sketchbook.js").match(/\/api\/vault\/media\//g) || []).length, 1);
   // The page loads the module, and the offline shell has it.
-  assert.match(read("library.html"), /journal-targets\.js\?v=media-2"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=media-2">/);
-  assert.match(read("library-sw.js"), /dcc-library-shell-v4/);
+  assert.match(read("library.html"), /journal-targets\.js\?v=relay-1"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=relay-1">/);
+  assert.match(read("library-sw.js"), /dcc-library-shell-v5/);
   assert.match(read("library-sw.js"), /"\/public\/js\/journal-media\.js"/);
 });
