@@ -239,6 +239,22 @@
     // what is already on the canvas.
     let prev = pointAt(stroke, from - 1);
     let mid = midpoint(prev, pointAt(stroke, from));
+    // A constant-width tool (fineliner; no nib, no graphite, no pressure)
+    // draws the same curve as one path with one stroke() call, instead of one
+    // call per segment. Same geometry, far fewer draw calls.
+    if (spec.minRatio >= 1 && !spec.nib && !spec.graphite) {
+      ctx.lineWidth = widthAt(stroke, 0.5) * scale;
+      ctx.beginPath();
+      ctx.moveTo(mid.x * scale, mid.y * scale);
+      for (let i = from; i < to; i++) {
+        const cur = pointAt(stroke, i);
+        const nextMid = i + 1 < n ? midpoint(cur, pointAt(stroke, i + 1)) : cur;
+        ctx.quadraticCurveTo(cur.x * scale, cur.y * scale, nextMid.x * scale, nextMid.y * scale);
+      }
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
     for (let i = from; i < to; i++) {
       const cur = pointAt(stroke, i);
       const nextMid = i + 1 < n ? midpoint(cur, pointAt(stroke, i + 1)) : cur;
@@ -338,6 +354,25 @@
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
   }
 
+  // Draw many strokes fast. A modern stroke is normally drawn on a scratch
+  // layer and copied onto the page, and that copy is the expensive part (a
+  // 646-stroke page took seconds to open). An OPAQUE stroke (alpha 1,
+  // source-over, no graphite, not a highlighter) copied at full opacity gives
+  // the same pixels as drawing it straight onto the page (source-over is
+  // associative), so those skip the layer. Translucent strokes keep their own
+  // layer and copy, which their look needs.
+  function opaque(stroke) {
+    if (!modernStroke(stroke)) return false;
+    const spec = toolSpec(stroke.tool);
+    return spec.alpha === 1 && spec.composite === "source-over" && !spec.graphite && !modernHighlight(stroke);
+  }
+  function drawStrokes(ctx, strokes, opts) {
+    for (let i = 0; i < strokes.length; i++) {
+      if (opaque(strokes[i])) drawStroke(ctx, strokes[i], { ...opts, mask: true });
+      else drawStroke(ctx, strokes[i], opts);
+    }
+  }
+
   function drawPage(ctx, page, opts) {
     const o = opts || {};
     const scale = o.scale || 1;
@@ -347,7 +382,7 @@
       ctx.restore();
     }
     const strokes = page.strokes || [];
-    for (let i = 0; i < strokes.length; i++) drawStroke(ctx, strokes[i], { scale });
+    drawStrokes(ctx, strokes, { scale });
   }
 
   const PAPERS = [
@@ -569,7 +604,7 @@
     FORMAT_VERSION, PAGE_W, PAGE_H, PAPER_SPACING, NIB_ANGLE, TOOLS, PAPERS, TINTS, normalizePaper, drawPaper, modernStroke, modernHighlight, compositeStroke,
     emptyPage, newStroke, addPoint, pointCount, pointAt,
     normalizePressure, widthAt, toolSpec,
-    drawStroke, drawPage, createLiveRenderer,
+    drawStroke, drawStrokes, drawPage, createLiveRenderer,
     eraseAt, strokeHit, distanceToSegment,
     pageBounds, isBlank,
     serialize, deserialize, validStroke,

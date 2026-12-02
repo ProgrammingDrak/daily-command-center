@@ -47,6 +47,16 @@ Task journals and the vault-editor day journal pass `save` and use this rule.
 The Library already saves each change on the device within 0.7 s
 (`JournalDrafts`), then syncs; it shows its local state in the same indicator.
 
+## Pages in full screen
+
+- A small floating pill at the bottom: **‹ 2 / 5 › | + Page**.
+- On the last page, a dashed **New page** card sits under the paper. Tap it,
+  or pull up past the bottom.
+- Tap **2 / 5** for the page grid. Tap a page to go there, or **Select**
+  pages (the open page starts selected) to **Copy to…** / **Move to…**
+  another journal (Send pages), **Duplicate**, or **Delete** (asks first). A
+  change to the page order clears undo history, which is kept per page.
+
 ## Send pages
 
 Every sketchbook that can reach the vault has **Send pages** (menu and the
