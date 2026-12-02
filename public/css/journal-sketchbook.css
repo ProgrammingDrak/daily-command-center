@@ -584,6 +584,10 @@
 .jsk-send-choice label, .jsk-send-target, .jsk-send-new { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
 .jsk-send [hidden] { display: none !important; }
 .jsk-send-target select, .jsk-send-new input { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-base, transparent); color: var(--ink); font: inherit; }
+.jsk-send-section { display: grid; gap: 14px; }
+.jsk-send-prompt { display: grid; gap: 6px; font-size: 14px; }
+.jsk-send-prompt textarea { width: 100%; box-sizing: border-box; min-height: 7em; resize: vertical; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-base, transparent); color: var(--ink); font: inherit; font-size: 13px; line-height: 1.4; }
+.jsk-send-hint { margin: 0; font-size: 12px; color: var(--ink-muted); }
 .jsk-send-status { min-height: 1.2em; margin: 0; font-size: 13px; color: var(--ink-muted); }
 .jsk-send-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .jsk-send button { border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; background: var(--surface-raised); color: var(--ink); font: inherit; cursor: pointer; }
@@ -712,6 +716,15 @@
 .jsk-grid-num { position: absolute; left: 0; right: 0; bottom: -22px; font-size: 12px; font-weight: 500; color: var(--ink-muted); text-align: center; }
 .jsk-page-grid .jsk-grid-new { border: 2px dashed var(--brand, #3b82f6); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
 .jsk-grid-new span { font-size: 30px; font-weight: 400; line-height: 1; }
+/* Reorder: hold a page and drag it. The page lifts; a bar marks where it lands. */
+.jsk-page-grid .jsk-grid-page { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.jsk-grid-page.is-dragging { opacity: 0.3; }
+.jsk-grid-page.jsk-drop-before::before, .jsk-grid-page.jsk-drop-after::after { content: ""; position: absolute; top: 4%; bottom: 4%; width: 4px; border-radius: 2px; background: var(--brand, #3b82f6); }
+.jsk-grid-page.jsk-drop-before::before { left: -11px; }
+.jsk-grid-page.jsk-drop-after::after { right: -11px; }
+.jsk-grid-ghost { position: fixed; left: 0; top: 0; z-index: 2; pointer-events: none; border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); scale: 1.06; opacity: 0.95; }
+.jsk-grid-ghost canvas { width: 100%; height: 100%; display: block; border-radius: 8px; background: #fffdf7; }
+@media (prefers-reduced-motion: no-preference) { .jsk-grid-page { transition: opacity 0.12s; } }
 .jsk-grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .jsk-grid-warn { font-size: 14px; }
 

@@ -49,14 +49,15 @@ const root = path.resolve(__dirname, "..");
       };
       window.blockId = blockId;
     }, vault);
-    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/core-ui.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-sketchbook.js", "public/js/journal-outbox.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
+    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/core-ui.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-ai-handoff.js", "public/js/journal-sketchbook.js", "public/js/journal-outbox.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
       await page.addScriptTag({ path: path.join(root, f) });
     await page.evaluate(() => { window.taskView = window.DCC.CompletionMemories.mountTaskPhotos(document.getElementById("host"), window.blockId, "Call Ben", false); });
     const text = page.getByRole("textbox", { name: "Task journal", exact: true });
     await text.waitFor();
     assert.match(await text.innerText(), /Old reflection text/, "old reflection shows");
     assert.equal(await page.locator("[data-paper]").count(), 1, "task journals have the sketchbook");
-    assert.equal(await page.locator("[data-send-pages]").evaluate((b) => b.hidden), !vault, "send pages only with the vault");
+    // Copy/Move need the vault; Ask AI (journal-ai-handoff.js) does not, so Send pages always shows.
+    assert.equal(await page.locator("[data-send-pages]").evaluate((b) => b.hidden), false, "send pages shows with or without the vault");
     await text.click();
     await page.keyboard.press("End");
     await page.keyboard.type(" New words.");
