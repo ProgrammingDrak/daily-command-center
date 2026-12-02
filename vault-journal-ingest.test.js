@@ -24,6 +24,8 @@ async function startVault() {
   await vault.init();
   const app = express();
   app.use(express.json());
+  // server.js sets this after it verifies the service token for this route.
+  app.use((req, _res, next) => { req.dccServiceAuth = { userId: 1, workspaceId: "ws-1", source: "test" }; next(); });
   mountVault(app, {
     vault,
     syncMgr: null,

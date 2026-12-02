@@ -47,7 +47,7 @@ function mountRoutes(store) {
   const routeMap = {};
   const reg = (m) => (p, ...h) => { routeMap[m + " " + p] = h[h.length - 1]; };
   const app = { get: reg("GET"), post: reg("POST"), put: reg("PUT"), delete: reg("DELETE") };
-  const ctx = { VAULT_REPO_URL: null, syncMgr: null, vault: store };
+  const ctx = { VAULT_REPO_URL: null, isAdminSession: () => true, syncMgr: null, vault: store };
   routes(app, ctx);
   return routeMap;
 }

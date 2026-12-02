@@ -136,6 +136,7 @@ function mountVault(vaultDir) {
     post: () => {}, put: () => {}, delete: () => {},
   };
   const ctx = {
+    isAdminSession: () => true,
     VAULT_REPO_URL: null,
     syncMgr: null,
     vault: {

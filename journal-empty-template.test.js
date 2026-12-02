@@ -20,7 +20,7 @@ test("POST /api/vault/daily keeps template frontmatter but leaves the body empty
     await store.init();
     const routes = {};
     const app = { get() {}, post: (p, h) => { routes["POST " + p] = h; }, put() {}, delete() {}, patch() {}, use() {} };
-    require("./routes/vault")(app, { vault: store, syncMgr: null, getTodayStr: () => "2026-11-25" });
+    require("./routes/vault")(app, { vault: store, syncMgr: null, isAdminSession: () => true, getTodayStr: () => "2026-11-25" });
     const res = await new Promise((resolve, reject) => {
       const out = { statusCode: 200, status(c) { this.statusCode = c; return this; }, json(body) { this.body = body; resolve(this); } };
       Promise.resolve(routes["POST /api/vault/daily"]({ body: { date: "2026-11-25" }, session: {}, headers: {} }, out)).catch(reject);

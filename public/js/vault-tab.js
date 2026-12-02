@@ -884,6 +884,8 @@
       }
       const r = await fetch("/api/vault/daily", options);
       const d = await r.json();
+      // The day journal is in the personal vault, which only its owner can open.
+      if (r.status === 403 && !d.sensitive) throw new Error("The day journal is not available for this account yet.");
       if (!r.ok) throw new Error(d.error || "daily note failed");
       if (date) window.VaultEditor.openEdit(d.node);
       else await afterWrite(d.slug);

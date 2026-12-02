@@ -46,7 +46,7 @@ const setOf = (map, key) => Array.from(map.get(key) || []).sort();
 function mountRoutes(store) {
   const routeMap = {};
   const app = { get: (p, ...h) => { routeMap["GET " + p] = h[h.length - 1]; }, post: () => {}, put: () => {}, delete: () => {} };
-  const ctx = { VAULT_REPO_URL: null, syncMgr: null, vault: store };
+  const ctx = { VAULT_REPO_URL: null, isAdminSession: () => true, syncMgr: null, vault: store };
   routes(app, ctx);
   return routeMap;
 }
