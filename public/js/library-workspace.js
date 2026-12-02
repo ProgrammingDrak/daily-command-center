@@ -211,22 +211,27 @@
         id = cloudSettings.syncTarget;
       }
       if (!Targets.DEFS[id]) throw new Error("Unknown sync target");
-      targetVerified = true;
       // The account went to "device only" on a different device. Bring the cloud
-      // copies here first, so no journal is out of reach on this device.
-      if (id === "device" && remembered !== "device" && navigator.onLine)
-        await pullAll(Targets.create("cloud", { request: api })).catch(() => {});
+      // copies here first, so no journal is out of reach on this device. If the
+      // copy fails, the target stays unconfirmed and this runs again later.
+      if (id === "device" && remembered !== "device")
+        await pullAll(Targets.create("cloud", { request: api }));
+      targetVerified = true;
       await drafts.setMeta("syncTarget", id);
     } catch {
+      // The server did not confirm the target. Use a remembered one, but never
+      // the personal vault for an account that the server said is not the owner.
       // Before sync targets, only the owner had a Library on a device.
-      id = Targets.DEFS[remembered] ? remembered : (await drafts.list()).length ? "vault" : "cloud";
+      const notOwner = !!me && me.personalVault !== true;
+      if (Targets.DEFS[remembered] && !(notOwner && remembered === "vault")) id = remembered;
+      else id = !notOwner && (await drafts.list()).length ? "vault" : "cloud";
       targetVerified = false;
     }
     await setTarget(id);
   }
   // Copy every journal that the target has onto this device.
   async function pullAll(from = target) {
-    const hidden = new Set(tombstones);
+    const hidden = new Set(tombstoneSlugs());
     for (const note of await from.list()) {
       if (!JournalSurface.isJournalSlug(note.slug) || note.sensitive || hidden.has(note.slug)) continue;
       const cached = await drafts.read(note.slug);
@@ -235,15 +240,31 @@
   }
   // A journal deleted in "device only" mode can have an old copy in the target.
   // The delete is kept here and sent when a target is connected again.
-  async function rememberDelete(slug) {
-    tombstones = [...new Set([...tombstones, slug])];
+  // The delete carries the hash that this device last saw. If the target has a
+  // newer version (written on a different device), that version is kept.
+  const tombstoneSlugs = () => tombstones.map((t) => t.slug);
+  async function rememberDelete(slug, hash) {
+    tombstones = [...tombstones.filter((t) => t.slug !== slug), { slug, hash }];
     await drafts.setMeta("tombstones", tombstones);
   }
   async function sendDeletes() {
-    for (const slug of [...tombstones]) {
-      if (!(await drafts.read(slug))) await target.remove(slug);
-      tombstones = tombstones.filter((s) => s !== slug);
+    let kept = 0;
+    for (const { slug, hash } of [...tombstones]) {
+      if (!(await drafts.read(slug))) {
+        try {
+          await target.remove(slug, hash);
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          kept++;
+        }
+      }
+      tombstones = tombstones.filter((t) => t.slug !== slug);
       await drafts.setMeta("tombstones", tombstones);
+    }
+    // A journal that the target kept comes back onto the shelf.
+    if (kept) {
+      await refresh();
+      if (!active) paintShelf();
     }
   }
   // A journal made on this device while offline is created in the target first.
@@ -281,6 +302,13 @@
     syncing = (async () => {
       try {
         if (!targetVerified) await resolveTarget();
+        // Never send journals or deletes to a target that the server did not confirm.
+        if (!targetVerified) {
+          remoteLabel = "Could not confirm where your journals sync. Changes stay on this device";
+          status();
+          scheduleSync(30000);
+          return;
+        }
         if (!target.remote) {
           remoteLabel = copy.deviceOnly;
           status();
@@ -324,6 +352,9 @@
             continue;
           }
           notify(error);
+          // This journal cannot sync as it is (too large, refused, or gone from
+          // the target). It stays on the device. The other journals still sync.
+          if ([400, 404, 413].includes(error.status)) continue;
           scheduleSync([30000, 120000, 600000, 1800000][Math.min(retry++, 3)]);
           break;
         }
@@ -347,7 +378,7 @@
       try {
         const listed = await target.list();
         if (!Array.isArray(listed)) throw new Error("Journal list unavailable");
-        const hidden = new Set(tombstones);
+        const hidden = new Set(tombstoneSlugs());
         const nodes = listed.filter((node) => !hidden.has(node.slug));
         // An entry deleted on another device: drop this device's clean cached copy.
         // Records with unsynced edits or conflicts stay, so no local writing is lost.
@@ -754,7 +785,10 @@
         clearTimeout(syncTimer);
         while (syncing) await syncing.catch(() => {});
         if (target.remote) await target.remove(slug);
-        else if ((await drafts.read(slug))?.hash) await rememberDelete(slug);
+        else {
+          const stored = await drafts.read(slug);
+          if (stored?.hash) await rememberDelete(slug, stored.hash);
+        }
         await drafts.remove(slug);
         const wasOpen = active?.slug === slug;
         if (wasOpen) closeEntry();
@@ -1121,7 +1155,7 @@
       drafts = JournalDrafts.create(owner);
       await drafts.list();
       await drafts.deviceId();
-      tombstones = (await drafts.getMeta("tombstones")) || [];
+      tombstones = ((await drafts.getMeta("tombstones")) || []).filter((t) => t && t.slug);
       await resolveTarget(me);
       await refresh();
       localLabel = "Local Library ready";
@@ -1130,7 +1164,7 @@
       const requested = params.get("journal"), day = params.get("day");
       if (requested && JournalSurface.isJournalSlug(requested)) await openEntry(requested);
       // The Tasks page opens a day journal here for accounts without the vault.
-      else if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) await createDay(day);
+      else if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(day + "T12:00:00Z").toISOString().slice(0, 10) === day) await createDay(day);
       else await shelf();
       const dialog = document.getElementById("library-dialog");
       dialog.querySelector("[data-cancel]").onclick = () => dialog.close();

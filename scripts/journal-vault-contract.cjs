@@ -41,6 +41,7 @@ async function storeContract(t, makeStore) {
       await assert.rejects(store.create(1, "ws-1", { slug, frontmatter: fm, body: "" }), (e) => e.statusCode === 400, slug);
     await assert.rejects(store.create(1, "ws-1", { slug: "journal/2026/2026-12-03", frontmatter: "text", body: "" }), (e) => e.statusCode === 400);
     await assert.rejects(store.create(1, "ws-1", { slug: "journal/2026/2026-12-03", frontmatter: fm, body: 5 }), (e) => e.statusCode === 400);
+    await assert.rejects(store.create(1, "ws-1", { slug: "journal/2026/2026-12-03", frontmatter: fm, body: "a\u0000b" }), (e) => e.statusCode === 400);
     await assert.rejects(store.create(0, "ws-1", { slug: "journal/2026/2026-12-03", frontmatter: fm, body: "" }), (e) => e.statusCode === 401);
     const forced = await store.create(1, "ws-1", { slug: "journal/2026/notebooks/typed-a1b2c3", frontmatter: { type: "person", title: "Typed" }, body: "" });
     assert.equal(forced.node.frontmatter.type, "journal");
@@ -61,7 +62,12 @@ async function storeContract(t, makeStore) {
   });
 
   await t.test("delete leaves a tombstone; the address can be used again", async () => {
-    assert.equal(await store.remove(1, DAY), true);
+    // A delete that carries an old hash does not remove a newer version.
+    const live = await store.read(1, DAY);
+    assert.equal(await store.remove(1, DAY, "an-older-hash"), "conflict");
+    assert.equal((await store.read(1, DAY)).body, live.body);
+    assert.equal(await store.remove(1, "journal/2026/2026-01-01", "any"), false);
+    assert.equal(await store.remove(1, DAY, live.hash), true);
     assert.equal(await store.remove(1, DAY), false);
     assert.equal(await store.read(1, DAY), null);
     assert.ok(!(await store.list(1)).some((n) => n.slug === DAY));

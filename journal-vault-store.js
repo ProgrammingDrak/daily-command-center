@@ -64,6 +64,8 @@ function normalizeNote({ slug, frontmatter, body }) {
   if (!isCloudSlug(slug)) throw fail("This address is not a day journal or a notebook");
   if (!frontmatter || typeof frontmatter !== "object" || Array.isArray(frontmatter)) throw fail("frontmatter must be an object");
   if (typeof body !== "string") throw fail("body must be text");
+  // Postgres cannot store this character in text or JSONB.
+  if (body.includes("\u0000") || JSON.stringify(frontmatter).includes("\\u0000")) throw fail("The journal has a character that cannot be saved");
   const fm = { ...frontmatter, type: "journal" };
   const fmBytes = Buffer.byteLength(JSON.stringify(fm));
   if (fmBytes > FRONTMATTER_MAX_BYTES) throw fail("The journal details are too large");
@@ -130,9 +132,11 @@ function createMemoryStore({ quotaBytes = QUOTA_BYTES } = {}) {
       Object.assign(current, next);
       return { node: node(current) };
     },
-    async remove(userId, slug) {
+    // With `expectedHash`, a note that changed since is kept: returns "conflict".
+    async remove(userId, slug, expectedHash = null) {
       const row = live(userOf(userId), slug);
       if (!row) return false;
+      if (expectedHash && row.hash !== expectedHash) return "conflict";
       Object.assign(row, { deleted: true, body: "", bytes: 0 });
       return true;
     },
@@ -194,9 +198,14 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES } = {}) {
           VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7)
           ON CONFLICT (user_id, slug) DO UPDATE SET workspace_id=EXCLUDED.workspace_id, frontmatter=EXCLUDED.frontmatter,
             body=EXCLUDED.body, hash=EXCLUDED.hash, bytes=EXCLUDED.bytes, created_at=NOW(), updated_at=NOW(), deleted_at=NULL
+          WHERE journal_notes.deleted_at IS NOT NULL
           RETURNING slug, frontmatter, body, hash`,
           [id, String(workspaceId || ""), next.slug, JSON.stringify(next.frontmatter), next.body, next.hash, next.bytes]);
-        return { created: true, node: node(rows[0]) };
+        if (rows[0]) return { created: true, node: node(rows[0]) };
+        // A second request made this note at the same moment. That note is kept.
+        const raced = await db.query(
+          "SELECT slug, frontmatter, body, hash FROM journal_notes WHERE user_id=$1 AND slug=$2 AND deleted_at IS NULL", [id, next.slug]);
+        return { created: false, node: node(raced.rows[0]) };
       });
     },
     async write(userId, input) {
@@ -216,11 +225,16 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES } = {}) {
         return { node: node(rows[0]) };
       });
     },
-    async remove(userId, slug) {
+    async remove(userId, slug, expectedHash = null) {
+      const id = userOf(userId);
       const { rowCount } = await pool.query(
-        "UPDATE journal_notes SET deleted_at=NOW(), updated_at=NOW(), body='', bytes=0 WHERE user_id=$1 AND slug=$2 AND deleted_at IS NULL",
-        [userOf(userId), slug]);
-      return rowCount > 0;
+        `UPDATE journal_notes SET deleted_at=NOW(), updated_at=NOW(), body='', bytes=0
+         WHERE user_id=$1 AND slug=$2 AND deleted_at IS NULL AND ($3::text IS NULL OR hash=$3)`,
+        [id, slug, expectedHash]);
+      if (rowCount > 0) return true;
+      if (!expectedHash) return false;
+      const { rows } = await pool.query("SELECT 1 FROM journal_notes WHERE user_id=$1 AND slug=$2 AND deleted_at IS NULL", [id, slug]);
+      return rows.length ? "conflict" : false;
     },
     async getSyncTarget(userId) {
       const { rows } = await pool.query("SELECT sync_target FROM journal_vault_settings WHERE user_id=$1", [userOf(userId)]);

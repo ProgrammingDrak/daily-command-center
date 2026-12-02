@@ -81,7 +81,10 @@ module.exports = function mount(app, ctx = {}) {
   }, { write: true }));
 
   app.delete(`${PREFIX}/node/*`, route(async (req, res, userId) => {
-    if (!(await store.remove(userId, slugOf(req)))) return res.status(404).json({ error: "not found" });
+    const expectedHash = typeof req.query.expectedHash === "string" && req.query.expectedHash ? req.query.expectedHash : null;
+    const out = await store.remove(userId, slugOf(req), expectedHash);
+    if (out === "conflict") return res.status(409).json({ error: "conflict" });
+    if (!out) return res.status(404).json({ error: "not found" });
     res.json({ ok: true });
   }, { write: true }));
 

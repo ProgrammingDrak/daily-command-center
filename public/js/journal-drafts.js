@@ -19,8 +19,15 @@
         if (!db.objectStoreNames.contains("records")) db.createObjectStore("records", { keyPath: "slug" });
         if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        // Let a later upgrade continue: close when a newer page asks.
+        request.result.onversionchange = () => request.result.close();
+        resolve(request.result);
+      };
       request.onerror = () => reject(request.error);
+      // An older Library tab still holds the database open.
+      request.onblocked = () =>
+        reject(new Error("Close the other Library tabs or windows, then open the Library again"));
     });
     async function transaction(mode, operation, storeName = "records") {
       const db = await database;

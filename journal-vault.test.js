@@ -137,6 +137,9 @@ test("routes: sign-in, write guard, and the journal life cycle", async (t) => {
   });
 
   await t.test("delete removes the note; the address can be used again", async () => {
+    // A delete from a device that saw an older version does not remove this one.
+    assert.equal((await call("DELETE", `/node/${DAY}?expectedHash=an-older-hash`)).status, 409);
+    assert.equal((await call("GET", `/node/${DAY}`)).status, 200);
     assert.equal((await call("DELETE", `/node/${DAY}`)).status, 200);
     assert.equal((await call("GET", `/node/${DAY}`)).status, 404);
     assert.equal((await call("DELETE", `/node/${DAY}`)).status, 404);

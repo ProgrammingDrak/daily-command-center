@@ -87,9 +87,11 @@
         send(nodePath(def.base, record.slug), "PUT", {
           frontmatter: record.frontmatter, body: record.body, expectedHash: record.hash, message: `journal ${record.slug}`
         }),
-      // A note that is already gone counts as deleted.
-      async remove(slug) {
-        try { await send(nodePath(def.base, slug), "DELETE"); }
+      // A note that is already gone counts as deleted. With `expectedHash`, the
+      // target refuses (409) if it has a different version of the note.
+      async remove(slug, expectedHash) {
+        const guard = expectedHash ? `?expectedHash=${encodeURIComponent(expectedHash)}` : "";
+        try { await send(nodePath(def.base, slug) + guard, "DELETE"); }
         catch (error) { if (error.status !== 404) throw error; }
       },
       createDay: (date) => send(`${def.base}/daily`, "POST", { date }),
