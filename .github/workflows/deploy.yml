@@ -96,6 +96,8 @@ jobs:
         run: CHROME_PATH="$(node -e 'process.stdout.write(require("playwright-core").chromium.executablePath())')" node scripts/verify-task-journal.cjs
       - name: Verify the page pill and page grid
         run: CHROME_PATH="$(node -e 'process.stdout.write(require("playwright-core").chromium.executablePath())')" node scripts/verify-page-grid.cjs
+      - name: Verify full-screen page flow and the toolbar fit
+        run: CHROME_PATH="$(node -e 'process.stdout.write(require("playwright-core").chromium.executablePath())')" node scripts/verify-page-flow.mjs
       - name: Verify synthetic login return paths
         run: node scripts/verify-login-return.mjs
       - name: Verify glasses with production account binding

@@ -368,7 +368,7 @@
   display: flex;
   flex-direction: column;
 }
-.journal-sketchbook.is-fullscreen :is(.jsk-menu, .jsk-toolbox, .jsk-context, .jsk-pages.journal-page-turn, .jsk-peek, .jsk-canvas-text) {
+.journal-sketchbook.is-fullscreen :is(.jsk-menu, .jsk-toolbox, .jsk-context, .jsk-pages.journal-page-turn, .jsk-canvas-text) {
   display: none;
 }
 .journal-sketchbook.is-fullscreen .jsk-fsbar {
@@ -518,21 +518,26 @@
   background: var(--surface-overlay);
   font-size: 12px;
 }
-/* Phones: page and action groups share row one; tools scroll in row two. */
+/* When one row cannot hold every tool (the script measures, see fitBar), the
+   actions keep row one and the tools take row two. On a phone the ink
+   choices wrap to a third. Nothing scrolls sideways, so nothing is cut off. */
+.journal-sketchbook.is-fullscreen.fs-wrap .jsk-fsbar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.journal-sketchbook.fs-wrap .jsk-fsbar .jsk-fs-actions {
+  order: 2;
+  margin-left: auto;
+}
+.journal-sketchbook.fs-wrap .jsk-fsbar .jsk-fs-tools {
+  order: 3;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  justify-content: flex-start;
+  overflow: visible;
+}
 @media (max-width: 700px) {
-  .journal-sketchbook.is-fullscreen .jsk-fsbar {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-  .jsk-fsbar .jsk-fs-actions {
-    order: 2;
-    margin-left: auto;
-  }
-  .jsk-fsbar .jsk-fs-tools {
-    order: 3;
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
   .journal-sketchbook .jsk-fsbar button {
     min-width: 36px;
     min-height: 38px;
@@ -709,3 +714,41 @@
 .jsk-grid-new span { font-size: 30px; font-weight: 400; line-height: 1; }
 .jsk-grid-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
 .jsk-grid-warn { font-size: 14px; }
+
+/* ── Page flow: pages in one column, like a notes app ──
+   The page before sits above the open page and the page after sits below.
+   Scroll into one, or put the pen on it, and it becomes the open page. */
+.journal-sketchbook.is-fullscreen .jsk-gallery { overflow-anchor: none; }
+.journal-sketchbook.is-fullscreen .jsk-peek {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  opacity: 1;
+  overflow: visible;
+  cursor: crosshair;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.journal-sketchbook.is-fullscreen .jsk-peek canvas {
+  position: static;
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1000 / 1200;
+  background: #f7f1df;
+  pointer-events: none;
+}
+.journal-sketchbook.is-fullscreen .jsk-peek:is([data-empty], :disabled),
+.journal-sketchbook.is-fullscreen.is-zoomed .jsk-peek { display: none; }
+.journal-sketchbook.is-fullscreen .jsk-peek:focus-visible { outline: 2px solid var(--brand, #3b82f6); outline-offset: -2px; }
+/* Tool chatter sits above the page pill, not under it. */
+.journal-sketchbook.is-fullscreen .jsk-status:not(:empty) { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }

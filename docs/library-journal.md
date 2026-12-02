@@ -52,6 +52,12 @@ The Library already saves each change on the device within 0.7 s
 - A small floating pill at the bottom: **‹ 2 / 5 › | + Page**.
 - On the last page, a dashed **New page** card sits under the paper. Tap it,
   or pull up past the bottom.
+- Full screen shows pages in one column. The page before sits above the open
+  page and the page after sits below. Scroll into one, or put the pen on it,
+  and it becomes the open page. Nothing jumps. A new page arrives under the
+  last page and both stay on screen.
+- The toolbar measures itself. When one row cannot hold every tool, the tools
+  take a second row (and the ink choices a third on phones). No tool is cut off.
 - Tap **2 / 5** for the page grid. Tap a page to go there, or **Select**
   pages (the open page starts selected) to **Copy to…** / **Move to…**
   another journal (Send pages), **Duplicate**, or **Delete** (asks first). A

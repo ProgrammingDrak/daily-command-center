@@ -260,12 +260,18 @@
       hint.style.left = hint.style.right = `${sideGap}px`;
       hint.style.bottom = `${(boxH - cssH) / 2 + 8}px`;
       const pxW = Math.max(1, Math.round(cssW * dpr)), pxH = Math.max(1, Math.round(cssH * dpr));
+      fitBar();
+      // While full screen is still settling, keep the open page at the top.
+      if (full?.settle) alignPage();
       if (canvas.width === pxW && canvas.height === pxH) return;
+      peeksStale = true;
       for (const layer of [canvas, live, committed, prefix]) { layer.width = pxW; layer.height = pxH; }
       for (const layer of [canvas, live, committed, prefix])
         layer.getContext("2d").setTransform(pxW / W, 0, 0, pxH / H, 0, 0);
       paint();
       if (gesture?.stroke) renderer.draw(gesture.stroke);
+      // A new size (rotation, split view) keeps the open page in view.
+      else alignPage();
     }
     const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(() => layout()) : null;
     resizer?.observe(paperBox);
@@ -393,6 +399,10 @@
       // Full screen is for writing: start with the pen, like a notes app.
       if (!readOnly && tool === "hand") choose("pen");
       syncBar();
+      session.settle = true;
+      setTimeout(() => { session.settle = false; }, 700);
+      layout();
+      alignPage();
       if (animate && prefersMotion() && el.animate)
         el.animate([{ clipPath: clipTo(from) }, { clipPath: FULL_CLIP }], { duration: 200, easing: "cubic-bezier(.2,.7,.2,1)" });
     }
@@ -477,6 +487,17 @@
       q("[data-fs-next]").disabled = index === pages.length - 1;
       q("[data-fs-undo]").disabled = !undo[index]?.length;
       q("[data-fs-redo]").disabled = !redo[index]?.length;
+      fitBar();
+    }
+    // One row when everything fits; otherwise the tools take their own row
+    // (and the ink choices a third on phones). No tool is ever cut off.
+    function fitBar() {
+      if (!full || disposed) return;
+      const bar = q(".jsk-fsbar"), tools = q(".jsk-fs-tools"), actions = q(".jsk-fs-actions");
+      if (!bar.clientWidth) return;
+      const shown = [...tools.children].filter(child => child.offsetWidth);
+      const toolsWidth = shown.reduce((sum, child) => sum + child.offsetWidth, 0) + Math.max(0, shown.length - 1) * 4;
+      stage.classList.toggle("fs-wrap", toolsWidth + actions.offsetWidth + 30 > bar.clientWidth);
     }
     function setInk(next) {
       if (next.color) color = next.color;
@@ -559,15 +580,17 @@
     // two fingers always scroll, and a stylus never does.
     let touchScroll = null;
     const averageY = touches => [...touches].reduce((sum, t) => sum + t.clientY, 0) / touches.length;
-    paperBox.addEventListener("touchstart", event => {
+    const gallery = q(".jsk-gallery");
+    const onPage = event => !!event.target.closest?.(".jsk-paper, .jsk-peek");
+    gallery.addEventListener("touchstart", event => {
       touchScroll = null;
-      if (!full) return;
+      if (!full || !onPage(event)) return;
       const touches = [...event.touches];
       const penActive = () => input.state.activePointerType === "pen";
       if (touches.some(t => t.touchType === "stylus") || penActive()) return;
       const fingersDraw = input.state.fingerDraw === "on" || (input.state.fingerDraw === "auto" && !input.state.penSeen);
       if (touches.length >= 2 || !fingersDraw)
-        touchScroll = { y: averageY(event.touches), top: q(".jsk-gallery").scrollTop };
+        touchScroll = { y: averageY(event.touches), top: gallery.scrollTop };
     }, { passive: true });
     // Pull past the end of the page, like a notes app: past the bottom turns to
     // the next page (a new one on the last page); past the top, the previous one.
@@ -603,26 +626,29 @@
       else {
         turn(index - 1);
         // Coming back up lands at the bottom of the previous page.
-        const gallery = q(".jsk-gallery");
-        gallery.scrollTop = gallery.scrollHeight;
+        gallery.scrollTop += paperBox.getBoundingClientRect().bottom - gallery.getBoundingClientRect().bottom;
       }
     }
-    paperBox.addEventListener("touchmove", event => {
+    gallery.addEventListener("touchmove", event => {
       // A pen stroke started on this contact (pen pointer events arrive first).
       if (input.state.activePointerType === "pen") { touchScroll = null; showPull(0); }
       if (!touchScroll || !full) return;
-      const gallery = q(".jsk-gallery");
       const wanted = touchScroll.top - (averageY(event.touches) - touchScroll.y);
       const max = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
       gallery.scrollTop = wanted;
       showPull(wanted > max ? wanted - max : wanted < 0 ? wanted : 0);
     }, { passive: true });
-    paperBox.addEventListener("touchend", event => {
+    gallery.addEventListener("touchend", event => {
       if (event.touches.length) return;
       if (touchScroll) releasePull();
       touchScroll = null;
     }, { passive: true });
-    paperBox.addEventListener("touchcancel", () => { touchScroll = null; showPull(0); }, { passive: true });
+    gallery.addEventListener("touchcancel", () => { touchScroll = null; showPull(0); }, { passive: true });
+    // The pages above and below take the pen too, so the browser must not
+    // scroll or zoom on them itself.
+    const blockTouch = event => { if (full && event.cancelable && event.target.closest?.(".jsk-peek")) event.preventDefault(); };
+    gallery.addEventListener("touchstart", blockTouch, { passive: false });
+    gallery.addEventListener("touchmove", blockTouch, { passive: false });
     function iconButton(key, labelOverride) {
       const info = toolInfo[key];
       return `<button type="button" data-tool="${key}" aria-pressed="false" data-tooltip="${info[1]}"><span class="jsk-icon" aria-hidden="true">${glyphs[key] || "◇"}</span><span>${labelOverride || info[1]}</span></button>`;
@@ -970,6 +996,7 @@
       });
     }
     function transform() {
+      stage.classList.toggle("is-zoomed", zoom !== 1);
       for (const layer of [canvas, live])
         layer.style.transform = `translate(${pan.x}px,${pan.y}px) scale(${zoom})`;
     }
@@ -993,6 +1020,7 @@
               image = new Image();
               images.set(match[1], image);
               image.onload = () => {
+                peeksStale = true;
                 if (!disposed) paint();
               };
               image.onerror = () => status("An image could not be loaded. Your saved reference is preserved.");
@@ -1167,14 +1195,34 @@
         const button = q(selector);
         button.disabled = !pages[n];
         button.style.visibility = pages[n] ? "visible" : "hidden";
+        button.toggleAttribute("data-empty", !pages[n]);
+        if (pages[n]) button.setAttribute("aria-label", `Page ${n + 1}`);
+        // Never show another page's picture while the right one is drawn.
+        if (pages[n] && peekShown.get(button) !== pages[n]) {
+          const peek = button.querySelector("canvas");
+          peek.getContext("2d").clearRect(0, 0, W, H);
+          peekShown.delete(button);
+          peeksStale = true;
+        }
       }
-      if (refresh) peeksStale = true;
+      if (refresh && !full) peeksStale = true;
       if (peeksStale) schedulePeeks();
     }
     // The neighbor previews draw a moment after a page change, never in the
     // same frame as the tap, and only while they are on screen (full screen
     // hides them). A whole page can take a while to draw on an iPad.
     let peeksStale = true, peekTimer = null;
+    const peekShown = new WeakMap();
+    // Full screen shows the neighbours at page size, so they get real pixels
+    // (capped, to stay inside an iPad's canvas memory).
+    function peekContext(button) {
+      const peek = button.querySelector("canvas");
+      const pxW = full ? Math.max(W, Math.min(canvas.width, FLOW_PEEK_MAX_WIDTH)) : W, pxH = Math.round(pxW * H / W);
+      if (peek.width !== pxW || peek.height !== pxH) { peek.width = pxW; peek.height = pxH; }
+      const context = peek.getContext("2d");
+      context.setTransform(pxW / W, 0, 0, pxH / H, 0, 0);
+      return context;
+    }
     function schedulePeeks() {
       clearTimeout(peekTimer);
       peekTimer = setTimeout(() => {
@@ -1184,34 +1232,112 @@
           const button = q(selector);
           if (!pages[n]) continue;
           if (!button.getClientRects().length) { hidden = true; continue; }
-          paintPage(button.querySelector("canvas").getContext("2d"), pages[n]);
+          paintPage(peekContext(button), pages[n]);
+          peekShown.set(button, pages[n]);
         }
         peeksStale = hidden;
-      }, 180);
+      }, full ? 30 : 180);
+    }
+    // ── Page flow (full screen) ──
+    // Pages sit in one column, like a notes app: the open page with the page
+    // before it above and the page after it below. Only the open page is live;
+    // its neighbours are pictures. Scrolling into a neighbour, or putting the
+    // pen on it, makes it the open page without anything moving on screen.
+    const FLOW_PEEK_MAX_WIDTH = 1600;
+    // Where a new page's top edge settles, as a share of the screen height.
+    const FLOW_NEW_PAGE_AT = 0.3;
+    const flowing = () => !!full && zoom === 1 && !disposed;
+    // While the view glides to a new page, scrolling does not pick the open page.
+    let flowHold = 0;
+    function alignPage() {
+      if (!full) return;
+      gallery.scrollTop += paperBox.getBoundingClientRect().top - gallery.getBoundingClientRect().top;
+    }
+    function flowTo(target) {
+      const from = index;
+      if (!flowing() || !pages[target] || Math.abs(target - from) !== 1) return false;
+      finishPending();
+      clearTimeout(laserTimer);
+      laser = null;
+      if (selection.length) { selection = []; paint(false); }
+      const oldTop = paperBox.getBoundingClientRect().top;
+      // The page being left becomes a picture, copied from what is on screen.
+      const holder = q(target > from ? ".jsk-peek-prev" : ".jsk-peek-next");
+      holder.removeAttribute("data-empty");
+      const context = peekContext(holder);
+      context.clearRect(0, 0, W, H);
+      context.drawImage(canvas, 0, 0, W, H);
+      peekShown.set(holder, pages[from]);
+      index = target;
+      paint();
+      const shift = holder.getBoundingClientRect().top - oldTop;
+      gallery.scrollTop += shift;
+      if (touchScroll) touchScroll.top += shift;
+      return true;
+    }
+    // Scrolling: the page under the middle of the screen is the open page.
+    function followScroll() {
+      if (!flowing() || input.isBusy() || gesture || Date.now() < flowHold) return;
+      const view = gallery.getBoundingClientRect(), middle = view.top + view.height / 2;
+      const page = paperBox.getBoundingClientRect();
+      if (middle > page.bottom + 24 && index < pages.length - 1) flowTo(index + 1);
+      else if (middle < page.top - 24 && index > 0) flowTo(index - 1);
+    }
+    gallery.addEventListener("scroll", followScroll, { passive: true });
+    // Pen (or mouse, or a drawing finger) down on a neighbour: it becomes the
+    // open page under the pen, and the same touch starts the stroke.
+    for (const [selector, delta] of [[".jsk-peek-prev", -1], [".jsk-peek-next", 1]]) {
+      q(selector).addEventListener("pointerdown", event => {
+        if (!flowing() || readOnly || input.isBusy()) return;
+        const draws = event.pointerType === "pen" || event.pointerType === "mouse" ||
+          input.state.fingerDraw === "on" || (input.state.fingerDraw === "auto" && !input.state.penSeen);
+        if (!draws || (event.pointerType !== "pen" && event.button !== 0)) return;
+        if (!flowTo(index + delta)) return;
+        event.preventDefault();
+        canvas.dispatchEvent(new PointerEvent("pointerdown", {
+          bubbles: true, cancelable: true, composed: true, view: window,
+          pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary,
+          clientX: event.clientX, clientY: event.clientY, screenX: event.screenX, screenY: event.screenY,
+          button: event.button, buttons: event.buttons, pressure: event.pressure,
+          tiltX: event.tiltX, tiltY: event.tiltY, twist: event.twist, width: event.width, height: event.height
+        }));
+      });
     }
     function turn(target) {
       finishPending();
       clearTimeout(laserTimer);
       laser = null;
       index = Math.max(0, Math.min(pages.length - 1, target));
-      if (full) q(".jsk-gallery").scrollTop = 0;
       selection = [];
       zoom = 1;
       pan = { x: 0, y: 0 };
       transform();
       paint();
+      // The open page starts at the top; the one before it sits just above.
+      alignPage();
     }
     q("[data-dots]").onclick = (event) => {
       const button = event.target.closest("[data-page]");
       if (button) turn(Number(button.dataset.page));
     };
-    q(".jsk-previous").onclick = q(".jsk-peek-prev").onclick = () => turn(index - 1);
-    q(".jsk-next").onclick = q(".jsk-peek-next").onclick = () => turn(index + 1);
+    q(".jsk-previous").onclick = () => turn(index - 1);
+    q(".jsk-next").onclick = () => turn(index + 1);
+    // In full screen a tap on a neighbour opens it where it is.
+    q(".jsk-peek-prev").onclick = () => { if (!flowTo(index - 1)) turn(index - 1); };
+    q(".jsk-peek-next").onclick = () => { if (!flowTo(index + 1)) turn(index + 1); };
     q("[data-add-page]").onclick = () => {
       if (readOnly || pages.length >= 100) return;
+      const wasLast = index === pages.length - 1;
       pages.push({ paper: activePage().paper, paperSettings: clone(activePage().paperSettings), strokes: [], objects: [] });
       onChange();
-      turn(pages.length - 1);
+      // From the last page, the new page arrives under it and the view glides
+      // down: both pages stay on screen. From anywhere else, go to it.
+      if (!wasLast || !flowTo(pages.length - 1)) { turn(pages.length - 1); return; }
+      const view = gallery.getBoundingClientRect(), top = paperBox.getBoundingClientRect().top - view.top;
+      if (top > view.height * 0.45) {
+        flowHold = prefersMotion() ? Date.now() + 700 : 0;
+        gallery.scrollTo({ top: gallery.scrollTop + top - view.height * FLOW_NEW_PAGE_AT, behavior: prefersMotion() ? "smooth" : "auto" });
+      }
     };
     q("[data-paper]").onchange = (event) => {
       const paper = event.target.value;
