@@ -24,6 +24,7 @@
   const RETRY = [5000, 15000, 60000, 300000];
   // Browsers finish a "keepalive" request after the page is gone, up to 64 KB.
   const KEEPALIVE_LIMIT = 60000;
+  const KEPT = "kept-copy", KEPT_FOR = 30 * 24 * 60 * 60 * 1000;
 
   // A short fingerprint of a body, to recognise our own earlier write.
   function digest(text) {
@@ -66,7 +67,8 @@
 
   function browserOwner() {
     const KEY = "dcc-library-owner";
-    return fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
+    // A stalled network must not hold the device copy: fall back after 4 s.
+    return fetch("/api/me", { credentials: "same-origin", cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(4000) })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error("signed out"))))
       .then((me) => {
         const owner = String(me.workspaceId || (me.userId ? `user-${me.userId}` : ""));
@@ -94,6 +96,11 @@
     }
     const emit = (w, state, detail) => { for (const fn of [...listeners]) { try { fn(w.key, state, detail); } catch { /* display only */ } } };
     const idle = (w) => !w.pending && !w.sending;
+    // Unique across tabs: one tab must never remove another tab's newer copy.
+    const nextRevision = (w) => (w.revision = Math.max(w.revision + 1, now() * 1000 + Math.floor(Math.random() * 1000)));
+    // The server refused this copy and will refuse it again: stop, keep the
+    // copy, tell a person. 401, 408 and 429 pass with time, so they retry.
+    const refused = (error) => { const s = error?.status; return s === 409 || (s >= 400 && s < 500 && s !== 401 && s !== 408 && s !== 429); };
     function release(w) {
       if (!idle(w) && !w.conflict) return;
       for (const done of w.waiters.splice(0)) done();
@@ -130,16 +137,19 @@
         w.failures = 0;
         w.sending = null;
         if (job.id) getStore()?.remove(job.id, job.revision).catch(() => {});
+        // A newer copy is waiting: its device row must carry what the server
+        // holds now, so a reload does not send it from the older state.
+        if (w.pending && !w.pending.send) { const next = w.pending; next.local = next.local.catch(() => {}).then(() => persist(w, next)).catch(() => {}); }
         job.done();
         emit(w, w.pending ? "pending" : "synced", { base: w.base });
         if (w.pending) pump(w); else release(w);
       } catch (error) {
         w.sending = null;
-        if (error?.status === 409) {
-          // Changed elsewhere. Keep our copy; a person decides.
+        if (refused(error)) {
+          // Changed elsewhere, or refused. Keep our copy; a person decides.
           const copy = w.pending || job;
           w.pending = null;
-          w.conflict = { payload: copy.payload, at: now() };
+          w.conflict = { payload: copy.payload, at: now(), error };
           job.fail(error);
           if (copy !== job) copy.fail(error);
           emit(w, "conflict", { payload: copy.payload, error });
@@ -160,9 +170,19 @@
     //   sent   resolves when the server has this copy or a newer one
     function put(key, kind, payload, { base, send } = {}) {
       const w = writer(key);
-      if (w.conflict) { const error = Object.assign(new Error("This journal changed on another device"), { status: 409 }); const failed = Promise.reject(error); failed.catch(() => {}); return { local: failed, sent: failed }; }
+      if (w.conflict) {
+        // Still stopped. The newest words join the kept copy on this device,
+        // so nothing written after the conflict is lost.
+        const error = w.conflict.error || Object.assign(new Error("This journal changed on another device"), { status: 409 });
+        w.conflict = { ...w.conflict, payload, at: now() };
+        const local = persist(w, { kind, payload, send, revision: nextRevision(w) });
+        local.catch(() => {});
+        const failed = Promise.reject(error);
+        failed.catch(() => {});
+        return { local, sent: failed };
+      }
       if (base !== undefined && idle(w) && !w.base) w.base = base;
-      const job = { kind, payload, send, revision: ++w.revision, stored: false };
+      const job = { kind, payload, send, revision: nextRevision(w), stored: false };
       const earlier = w.pending;
       job.sent = new Promise((resolve, reject) => { job.done = resolve; job.fail = reject; });
       job.sent.catch(() => {});
@@ -206,6 +226,8 @@
       keeps = true;
       let count = 0;
       for (const row of rows.sort((a, b) => a.updated - b.updated)) {
+        // Copies kept after a conflict stay a month, then go.
+        if (row.kind === KEPT) { if (row.owner === who && now() - row.updated > KEPT_FOR) db.remove(row.id, row.revision).catch(() => {}); continue; }
         if (row.owner !== who || !kinds.has(row.kind)) continue;
         const w = writer(row.key);
         if (!idle(w) || w.last) continue;
@@ -243,11 +265,17 @@
       seed(key, base) { const w = writer(key); if (idle(w)) { if (w.base?.hash) w.prior.add(w.base.hash); w.base = base; w.conflict = null; } },
       unsaved: (key) => { const w = writers.get(key); return !!w && !idle(w); },
       conflict: (key) => writers.get(key)?.conflict || null,
-      // A person took the conflicted copy (or chose to drop it).
-      clearConflict(key) {
+      // A person was handed the conflicted copy. It also stays on this device
+      // (kind "kept-copy", one month): a blocked download must not lose it.
+      clearConflict(key, { keep = true } = {}) {
         const w = writers.get(key);
         if (!w) return;
-        if (w.rowId) getStore()?.remove(w.rowId, w.revision).catch(() => {});
+        const db = getStore(), id = w.rowId, revision = w.revision, copy = w.conflict;
+        if (id && db) {
+          const drop = () => db.remove(id, revision).catch(() => {});
+          if (keep && copy) db.put({ id: KEPT + "\n" + id + "\n" + now(), owner: id.split("\n")[0], key, kind: KEPT, payload: copy.payload, base: null, revision, ours: [], updated: now() }).then(drop, () => {});
+          else drop();
+        }
         w.conflict = null; w.base = null; w.last = null;
       },
       onState(fn) { listeners.add(fn); return () => listeners.delete(fn); }

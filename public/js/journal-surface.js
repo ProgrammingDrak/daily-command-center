@@ -36,7 +36,7 @@
   // waits for the network, so closing is instant and a save that is still on
   // its way finishes after the journal is gone, or on the next visit.
   // A failed send retries by itself; a conflict stops and says so.
-  const AUTOSAVE = Object.freeze({ delay: 1200, maxWait: 10000 });
+  const AUTOSAVE = Object.freeze({ delay: 1200, maxWait: 10000, sendWait: 15000 });
   const outbox = () => (typeof window === "undefined" ? null : window.JournalOutbox);
   // Journals open on this page, by writer key. A conflict found while a
   // journal is closed has no status line to show it, so the copy is handed
@@ -51,8 +51,8 @@
       link.href = url;
       link.download = "journal-unsaved-copy-" + new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-") + ".md";
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      window.DCC?.toast?.("A journal changed on another device before your last changes were saved. Your copy was downloaded.", "error");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      window.DCC?.toast?.("A journal could not be saved: it changed on another device or was refused. Your copy was downloaded.", "error");
     } finally {
       box?.clearConflict(key);
     }
@@ -70,22 +70,28 @@
   function autosave(entry, target, report) {
     const box = outbox();
     box.durable().then((keeps) => { if (keeps) localWorks = true; });
-    let timer = null, dirty = false, firstChange = 0, stopped = false, token = 0, last = null, localFailed = false;
+    let timer = null, dirty = false, firstChange = 0, stopped = false, ended = false, token = 0, last = null, localFailed = false;
+    const refusedText = (error) => (error?.status === 409 || !error?.message ? "Not saved: changed on another device" : "Not saved: " + error.message);
     const key = () => target.key();
-    const say = (state, text) => { try { entry.saveState?.(state, text); report?.(state, text); } catch { /* display only */ } };
+    const say = (state, text) => { if (ended) return; try { entry.saveState?.(state, text); report?.(state, text); } catch { /* display only */ } };
     const mounted = key();
     openJournals.set(mounted, (openJournals.get(mounted) || 0) + 1);
-    const unwatch = box.onState((changed, state) => {
-      if (changed !== key() || stopped) return;
+    const unwatch = box.onState((changed, state, detail) => {
+      if (changed !== key()) return;
+      // An earlier save of this journal was refused while it was closed.
+      if (state === "conflict") { stopped = true; say("error", refusedText(detail?.error)); }
       // The copy is safe on this device; only a device that cannot keep one
       // reports a failed send.
-      if (state === "waiting" && localFailed) say("error", "Not saved yet. Retrying");
+      if (state === "waiting" && localFailed && !stopped) say("error", "Not saved yet. Retrying");
     });
     // Take the copy now and hand it to the writer. Synchronous: safe to call
     // as the journal closes. `cut` false leaves a stroke in progress alone.
-    function snap({ cut = true } = {}) {
+    // After a conflict (`stopped`) copies are still taken: the writer adds
+    // them to the kept copy on this device, so later words are never lost.
+    function snap({ cut = true, force = false } = {}) {
       clearTimeout(timer);
-      if (stopped || !dirty) return null;
+      if (force) dirty = true;
+      if (!dirty) return null;
       const busy = entry.isBusy();
       if (busy && !cut && !entry.readCommitted) return null;
       const mine = ++token;
@@ -105,20 +111,20 @@
       const current = () => mine === token && !dirty && !stopped;
       job.local.then(() => { localFailed = false; if (current()) say("saved", "Saved on this device"); },
         () => { localFailed = true; });
+      if (stopped) { say("error", refusedText(box.conflict(key())?.error)); return job; }
       job.sent.then(() => {
         try { target.onSaved?.(box.base(key())); } catch { /* host bookkeeping */ }
         if (current()) say("saved", "Saved");
         else if (dirty && !stopped) say("pending", "Unsaved changes");
       }, (error) => {
-        if (error?.status !== 409) return;
         stopped = true;
-        say("error", "Not saved: changed on another device");
+        say("error", refusedText(error));
       });
       return job;
     }
     function run() {
       clearTimeout(timer);
-      if (stopped || !dirty) return;
+      if (!dirty) return;
       // A stroke in progress is never cut off; try again right after it.
       if (entry.isBusy()) { timer = setTimeout(run, 300); return; }
       snap();
@@ -129,7 +135,8 @@
       snap({ cut: false });
       // No "Leave site?" question when this device keeps the copy: the next
       // visit sends it. Ask only when it cannot.
-      if (localWorks || (!dirty && !box.unsaved(key()))) return;
+      if (!dirty && !box.unsaved(key())) return;
+      if (!target.send && localWorks && !localFailed) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -138,10 +145,9 @@
     window.addEventListener("beforeunload", leaving);
     return {
       changed() {
-        if (stopped) return;
         dirty = true;
         firstChange ||= Date.now();
-        say("pending", "Unsaved changes");
+        if (!stopped) say("pending", "Unsaved changes");
         clearTimeout(timer);
         const waited = Date.now() - firstChange;
         timer = setTimeout(run, waited >= AUTOSAVE.maxWait ? 0 : AUTOSAVE.delay);
@@ -150,14 +156,19 @@
       snap,
       // Save and wait for the server (page moves and uploads need that).
       // `force` saves even when nothing changed here (a new, empty journal).
+      // Never waits forever: offline, the copy is on this device and is sent
+      // later, and the caller is told so.
       async now({ force = false } = {}) {
-        if (force && !stopped) dirty = true;
-        const job = snap() || last;
-        if (stopped) throw Object.assign(new Error("This journal changed on another device"), { status: 409 });
-        if (job) await job.sent;
+        const job = snap({ force }) || last;
+        if (stopped) throw box.conflict(key())?.error || Object.assign(new Error("This journal changed on another device"), { status: 409 });
+        if (!job) return;
+        let timer;
+        const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("Saved on this device. Not sent yet: check your connection."), { waiting: true })), AUTOSAVE.sendWait); });
+        try { await Promise.race([job.sent, late]); } finally { clearTimeout(timer); }
       },
       unsaved: () => dirty || box.unsaved(key()),
       stop() {
+        ended = true;
         clearTimeout(timer);
         unwatch();
         document.removeEventListener("visibilitychange", hidden);
@@ -183,8 +194,10 @@
       if (error.status !== 409 || !context.ours) throw error;
       const box = outbox(), node = await request(path);
       const theirs = box.digest(node.body || "");
-      if (theirs === box.digest(note.body)) return node.hash;
-      if (!context.ours.includes(theirs)) throw error;
+      const same = theirs === box.digest(note.body);
+      // Our own write, in full: nothing left to send.
+      if (same && JSON.stringify(node.frontmatter || {}) === JSON.stringify(note.frontmatter || {})) return node.hash;
+      if (!same && !context.ours.includes(theirs)) throw error;
       return (await send(node.hash)).hash;
     }
   }
@@ -289,6 +302,8 @@
       const plainKey = "journal:" + (crypto.randomUUID?.() || Math.random().toString(36).slice(2));
       saver = autosave(entry, writer || { key: () => plainKey, kind: null, snapshot: (markdown) => ({ body: markdown }), send: (payload) => save(payload.body) }, onSaveState);
       entry.saveNow = saver.now;
+      // Save in the background: { local, sent } or null when nothing changed.
+      entry.saveSoon = saver.snap;
       entry.unsaved = saver.unsaved;
       const destroy = entry.destroy;
       entry.destroy = () => {

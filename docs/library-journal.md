@@ -64,8 +64,16 @@ and leaving the page take the copy and return at once.
 - A reload or a closed tab loses nothing: the next visit sends what was left,
   and the journal shows that copy when reopened (`JournalOutbox.freshest`).
 - The page asks "Leave site?" only when the device cannot keep a copy.
-- A conflict (409) stops and says so. With no journal open to show it, the
-  unsaved copy is downloaded as a Markdown file. It is never dropped silently.
+- A conflict (409) or a refused save (400, 403, 413) stops and says so. Words
+  written after it join the kept copy. When the journal closes, the copy is
+  downloaded as a Markdown file and also stays in IndexedDB for a month
+  (kind `kept-copy`). It is never dropped silently.
+- A new note whose first save landed as the page closed is found on the next
+  visit and updated, not created twice.
+- Journals that cannot keep a device copy (the database task journal) still
+  ask "Leave site?" while a save is unsent.
+- `saveNow()` waits at most 15 s for the server, then reports that the copy
+  is on the device.
 - Copies belong to one account; another account's copies are left alone.
 
 Task journals and the vault-editor day journal pass `writer` and use this rule.

@@ -165,6 +165,21 @@
       const hash = await surface.putNode(base.slug, { frontmatter: note.frontmatter, body: note.body, message: `update ${base.slug}` }, base.hash, context);
       return { slug: base.slug, hash };
     }
+    // Left over from an earlier visit: the note may have been created as the
+    // page closed. Find it before making a second one.
+    if (context.ours) {
+      const box = window.JournalOutbox, day = (x) => String(x || "").slice(0, 10);
+      const list = await surface.request("/api/vault/nodes?type=" + encodeURIComponent(note.type));
+      const alike = (Array.isArray(list) ? list : list.nodes || []).filter((n) => n.slug && n.slug !== note.promoteFrom
+        && (n.frontmatter?.title || "") === (note.frontmatter.title || "") && day(n.frontmatter?.date) === day(note.frontmatter.date)).slice(-5);
+      for (const candidate of alike) {
+        const node = await surface.request(nodeUrl(candidate.slug));
+        const theirs = box.digest(node.body || "");
+        if (theirs !== box.digest(note.body) && !context.ours.includes(theirs)) continue;
+        const hash = await surface.putNode(node.slug || candidate.slug, { frontmatter: note.frontmatter, body: note.body, message: `update ${candidate.slug}` }, node.hash, context);
+        return { slug: candidate.slug, hash };
+      }
+    }
     const made = await surface.request("/api/vault/create", surface.json("POST", { type: note.type, title: note.title, frontmatter: note.frontmatter, body: note.body }));
     // Promote: the typed note now holds the content; the inbox source goes.
     if (note.promoteFrom) { try { await fetch(nodeUrl(note.promoteFrom), { method: "DELETE" }); } catch { /* best effort */ } }
@@ -310,6 +325,12 @@
           state.promoteFrom = null;
         },
       } : undefined,
+      // A refused save is the one time autosave speaks up outside full screen.
+      onSaveState: (kind, text) => {
+        if (kind !== "error" || !String(text).startsWith("Not saved:") || state.warned) return;
+        state.warned = true;
+        toast(text + ". Keep writing: your copy stays on this device.", "error");
+      },
       save: () => save({ quiet: true }),
       // Full screen offers Journal (back here) and Close (saves, closes this).
       onSketchClose: close,
@@ -323,7 +344,7 @@
     if (entry) {
       state.clearDayStory = entry.destroy;
       state.readJournal = entry.read;
-      if (window.JournalOutbox) state.saveJournal = entry.saveNow;
+      if (window.JournalOutbox) state.saveJournal = entry.saveSoon;
       // Once per open: minimizing lands on this journal, not back in full screen.
       if (state.sketch) { state.sketch = false; entry.openSketchbook(); }
     }
@@ -605,14 +626,15 @@
     if (state?.saveJournal && !(options && options.quiet)) {
       // A journal: the Save button hands the copy to the writer and closes at
       // once. The list refreshes when the server has it.
-      const promoted = state.promoteFrom, sent = state.saveJournal({ force: true });
+      const promoted = state.promoteFrom, job = state.saveJournal({ force: true });
       close();
-      toast("Saved");
-      sent.then(() => {
+      const refused = window.JournalOutbox.conflict(state.key);
+      if (!refused) toast("Saved");
+      (job ? job.sent : Promise.resolve()).then(() => {
         const slug = window.JournalOutbox.base(state.key)?.slug || state.slug;
         if (promoted) toast("Promoted to " + slug);
-        ctx.onSaved(slug);
-      }, (error) => toast(error.status === 409 ? "This note changed elsewhere. Your copy was kept." : error.message, "error"));
+        try { ctx.onSaved(slug); } catch { /* the list refreshes on the next open */ }
+      }, () => { /* close() handed over the copy and said why */ });
       return;
     }
     while (state && state.saving) await state.saving.catch(() => {});

@@ -23,7 +23,7 @@ const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
 // The server: one task journal, a switch to slow it down or take it offline.
-const server = { note: null, writes: [], delay: 0, offline: false, version: 0 };
+const server = { note: null, writes: [], delay: 0, offline: false, version: 0, made: [], hangCreate: false, updates: [] };
 const json = (route, data, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
 await page.route("https://task.test/**", async (route) => {
   const request = route.request(), url = new URL(request.url()), method = request.method();
@@ -33,6 +33,22 @@ await page.route("https://task.test/**", async (route) => {
   const write = method !== "GET" && !body?.peek;
   if (write && server.offline) return route.abort("internetdisconnected");
   if (write && server.delay) await new Promise((resolve) => setTimeout(resolve, server.delay));
+  // A plain vault note, for the vault editor's writer.
+  if (url.pathname === "/api/vault/create") {
+    const node = { slug: "journal/2026/made-" + (server.made.length + 1), frontmatter: body.frontmatter, body: body.body, hash: "m" + ++server.version };
+    server.made.push(node);
+    if (server.hangCreate) return; // the page closes before the answer arrives
+    return json(route, { slug: node.slug, node }, 201);
+  }
+  if (url.pathname === "/api/vault/nodes") return json(route, server.made.map((n) => ({ slug: n.slug, frontmatter: n.frontmatter })));
+  const made = server.made.find((n) => url.pathname === "/api/vault/node/" + n.slug);
+  if (made) {
+    if (method !== "PUT") return json(route, made);
+    if (body.expectedHash !== made.hash) return json(route, { error: "changed" }, 409);
+    Object.assign(made, { body: body.body, frontmatter: body.frontmatter, hash: "m" + ++server.version });
+    server.updates.push(body.body);
+    return json(route, made);
+  }
   if (url.pathname === "/api/vault/journal") {
     if (body.peek) return json(route, server.note ? { slug, node: server.note } : { slug: null, node: null });
     if (server.note) return json(route, { slug, node: server.note, created: false });
@@ -148,6 +164,40 @@ await until(() => page.evaluate(() => new Promise((resolve) => {
   request.onsuccess = () => { const all = request.result.transaction("writes").objectStore("writes").getAll(); all.onsuccess = () => resolve(all.result.length === 0); };
 })), "the device copy is removed after the server accepted it");
 ok(true, "the device copy is removed only after the server accepted it");
+
+console.log("A conflict while writing");
+text = await openTask();
+const downloads = [];
+page.on("download", (d) => downloads.push(d));
+server.note = { ...server.note, body: server.note.body + " Changed on another device.", hash: "elsewhere" };
+await type(text, " Before I noticed.");
+await until(() => page.evaluate((key) => !!window.JournalOutbox.conflict(key), "task:" + blockId), "the conflict is found");
+await type(text, " Written after the conflict.");
+await page.waitForTimeout(1600);
+await page.evaluate(() => window.taskView.destroy());
+const keptCopy = () => page.evaluate(() => new Promise((resolve) => {
+  const request = indexedDB.open("dcc-journal-outbox");
+  request.onsuccess = () => { const all = request.result.transaction("writes").objectStore("writes").getAll(); all.onsuccess = () => resolve(all.result.map((row) => [row.kind, row.payload.body])); };
+}));
+await until(async () => (await keptCopy()).some(([kind, body]) => kind === "kept-copy" && /Written after the conflict./.test(body)), "the kept copy holds the later words");
+ok(true, "words written after a conflict are in the kept copy on this device");
+ok(!/Before I noticed/.test(server.note.body) && /Changed on another device/.test(server.note.body), "the other device's change is not overwritten");
+await until(() => downloads.length === 1, "the copy is handed over as a file");
+ok(true, "closing hands the unsaved copy over as a download");
+
+console.log("A new note whose first save lands as the page closes");
+await openTask();
+await page.addScriptTag({ path: path.join(root, "public/js/vault-editor.js") });
+server.hangCreate = true;
+const note = { type: "journal", title: "Trip notes", frontmatter: { type: "journal", title: "Trip notes", date: "2026-12-02" }, body: "First words of a new note.", promoteFrom: null };
+await page.evaluate((n) => window.JournalOutbox.put("vault:new:test", "vault-note", n, { base: { slug: null, hash: null } }).local, note);
+await until(() => server.made.length === 1, "the create reaches the server");
+server.hangCreate = false;
+await openTask(); // a new visit: the answer never arrived, the copy is still on the device
+await page.addScriptTag({ path: path.join(root, "public/js/vault-editor.js") });
+await page.evaluate(() => window.JournalOutbox.resume());
+await until(() => server.updates.length === 1, "the next visit finds the note it made");
+ok(server.made.length === 1, "the note is not created a second time");
 
 ok(errors.length === 0, `no page errors (${errors.join("; ") || "none"})`);
 await browser.close();

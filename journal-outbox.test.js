@@ -100,11 +100,63 @@ test("a conflict stops, keeps the local copy and refuses later saves until a per
   assert.equal(store.rows.size, 1, "our copy is still on the device");
   assert.deepEqual(states.at(-1), ["conflict", "mine"]);
   assert.equal(box.conflict("day").payload.body, "mine");
-  await assert.rejects(box.put("day", "note", { body: "more" }).sent, { status: 409 });
+  // Words written after the conflict join the kept copy; they are not dropped.
+  const later = box.put("day", "note", { body: "mine and more" });
+  await assert.rejects(later.sent, { status: 409 });
+  await later.local;
+  assert.equal(box.conflict("day").payload.body, "mine and more");
+  assert.equal([...store.rows.values()][0].payload.body, "mine and more");
+  // Handing the copy over keeps it on the device too (a download can be blocked).
   box.clearConflict("day");
-  await tick();
-  assert.equal(store.rows.size, 0);
+  await tick(); await tick();
+  const kept = [...store.rows.values()];
+  assert.deepEqual(kept.map((row) => [row.kind, row.payload.body]), [["kept-copy", "mine and more"]]);
   assert.equal(box.conflict("day"), null);
+});
+
+test("a refused save (400, 403, 413) stops like a conflict; 401 and 5xx keep retrying", async () => {
+  for (const [status, stops] of [[400, true], [403, true], [413, true], [401, false], [500, false]]) {
+    const { box, store, timers } = harness();
+    box.register("note", async () => { throw Object.assign(new Error("no"), { status }); });
+    const { local, sent } = box.put("day", "note", { body: "x" }, { base: { hash: "h0" } });
+    await local;
+    if (stops) await assert.rejects(sent, { status });
+    else { await tick(); assert.equal(timers.length, 1, status + " retries"); }
+    assert.equal(!!box.conflict("day"), stops, String(status));
+    assert.equal(store.rows.size, 1, "the copy is kept either way");
+  }
+});
+
+test("a copy waiting behind a send is stored with what the server holds after it", async () => {
+  const store = memoryStore();
+  const { box } = harness({ store });
+  const first = gate(), second = gate();
+  box.register("note", async (payload) => { await (payload.body === "A" ? first : second).wait; return { slug: "made", hash: "after-" + payload.body }; });
+  box.put("new", "note", { body: "A" }, { base: { slug: null, hash: null } });
+  await tick();
+  const b = box.put("new", "note", { body: "B" });
+  await b.local;
+  first.open();
+  await tick(); await tick(); await tick();
+  // A reload now must update the made note, not create a second one.
+  assert.deepEqual([...store.rows.values()].map((row) => [row.payload.body, row.base.slug]), [["B", "made"]]);
+  second.open();
+  await b.sent;
+});
+
+test("two tabs never share a revision, so one cannot remove the other's copy", async () => {
+  const store = memoryStore();
+  const one = harness({ store }), two = harness({ store });
+  const hold = gate();
+  one.box.register("note", async () => { await hold.wait; return { hash: "h1" }; });
+  two.box.register("note", () => new Promise(() => {}));
+  const a = one.box.put("day", "note", { body: "tab one" }, { base: { hash: "h0" } });
+  await a.local;
+  await two.box.put("day", "note", { body: "tab two, newer" }, { base: { hash: "h0" } }).local;
+  hold.open();
+  await a.sent;
+  await tick();
+  assert.deepEqual([...store.rows.values()].map((row) => row.payload.body), ["tab two, newer"]);
 });
 
 test("after a reload the next visit sends what was left, for this account only", async () => {
