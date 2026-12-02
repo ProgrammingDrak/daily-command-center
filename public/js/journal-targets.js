@@ -3,14 +3,17 @@
 //   vault   the owner's personal vault (fixed for the owner account)
 //   cloud   DCC Cloud, the per-account store on the DCC server
 //   device  no second copy. Journals stay on this device only.
+//   github  the person's own GitHub repository (see journal-github.js). The
+//           DCC server does not know about it. For the server, the account
+//           is "device". The connection is a fact of each device.
 //
 // Each remote target has the same request and response shapes, so the Library
-// has one sync loop. A later change adds "your own GitHub repository".
+// has one sync loop.
 (function (root, factory) {
-  const api = factory();
+  const api = factory(root ? root.JournalGitHub : require("./journal-github.js"));
   if (typeof module === "object" && module.exports) module.exports = api;
   if (root) root.JournalTargets = api;
-})(typeof window === "undefined" ? null : window, function () {
+})(typeof window === "undefined" ? null : window, function (GitHub) {
   "use strict";
   // The wording set for sync status. Change this one word to change the tone:
   // "plain", "short", or "warm".
@@ -64,15 +67,22 @@
     device: {
       id: "device", remote: false, noun: "this device", name: "This device only", attach: "device", oldInk: false,
       about: "No second copy. If you lose this device or clear the browser data, the journals are lost."
+    },
+    github: {
+      id: "github", remote: true, noun: "GitHub", name: "Your own GitHub repository", attach: "device", oldInk: false,
+      about: "A second copy in a private repository that you own. Your journals go from this device to GitHub directly. Photos stay on this device."
     }
   };
+  // The values that the DCC server knows. "github" is "device" for the server.
+  const serverId = (id) => (id === "github" ? "device" : id);
   const nodePath = (base, slug) => `${base}/node/` + String(slug).split("/").map(encodeURIComponent).join("/");
 
   // request(url, options) must throw an Error with `.status` for a bad response.
-  function create(id, { request }) {
+  function create(id, { request, github } = {}) {
     const def = DEFS[id];
     if (!def) throw new Error("Unknown sync target");
     if (!def.remote) return { ...def };
+    if (id === "github") return { ...def, ...GitHub.create(github || {}) };
     const send = (url, method, body) =>
       request(url, {
         method,
@@ -105,11 +115,11 @@
     request(SETTINGS_URL, {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-DCC-Journal": "1" },
-      body: JSON.stringify({ syncTarget })
+      body: JSON.stringify({ syncTarget: serverId(syncTarget) })
     });
   const megabytes = (bytes) => {
     const mb = Number(bytes || 0) / (1024 * 1024);
     return mb > 0 && mb < 0.1 ? "less than 0.1 MB" : `${mb.toFixed(1)} MB`;
   };
-  return { SYNC_COPY, COPY_SETS, copy, DEFS, NUDGE_AFTER_MS, create, readSettings, saveSettings, megabytes };
+  return { SYNC_COPY, COPY_SETS, copy, DEFS, NUDGE_AFTER_MS, create, readSettings, saveSettings, megabytes, serverId };
 });

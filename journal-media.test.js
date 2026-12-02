@@ -209,7 +209,7 @@ test("the Library uses the device store for accounts without the vault", () => {
   assert.match(workspace, /async function syncMedia\(\) \{\s*if \(!media \|\| target\.id !== "cloud" \|\| /);
   // The resolver follows the target. The vault account has no resolver.
   assert.match(workspace, /if \(!media \|\| target\.id === "vault"\) \{\s*delete window\.DCCJournalMedia;\s*return;/);
-  assert.match(workspace, /target = Targets\.create\(id, \{ request: api \}\);\s*await useMedia\(\);/);
+  assert.match(workspace, /target = Targets\.create\(id, \{ request: api, github: [^\n]+\}\);\s*await useMedia\(\);/);
   // The account is checked before a delete or a photo goes to the target.
   const run = workspace.slice(workspace.indexOf("syncing = (async () => {"));
   assert.ok(run.indexOf("await checkAccount();") > 0);
@@ -221,7 +221,7 @@ test("the Library uses the device store for accounts without the vault", () => {
   assert.match(read("public/js/journal-sketchbook.js"), /window\.DCCJournalMedia\?\.src\?\.\(hash\) \|\| "\/api\/vault\/media\/" \+ hash \+ "\?variant=auto"/);
   assert.equal((read("public/js/journal-sketchbook.js").match(/\/api\/vault\/media\//g) || []).length, 1);
   // The page loads the module, and the offline shell has it.
-  assert.match(read("library.html"), /journal-targets\.js\?v=relay-1"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=relay-1">/);
-  assert.match(read("library-sw.js"), /dcc-library-shell-v5/);
+  assert.match(read("library.html"), /journal-targets\.js\?v=github-1"><\/script>\s*<script src="\/public\/js\/journal-media\.js\?v=relay-1">/);
+  assert.match(read("library-sw.js"), /dcc-library-shell-v6/);
   assert.match(read("library-sw.js"), /"\/public\/js\/journal-media\.js"/);
 });

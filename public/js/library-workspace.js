@@ -64,7 +64,10 @@
     deviceOnlySince = null,
     tombstones = [],
     // Photos of accounts that do not use the vault. See journal-media.js.
-    media = null;
+    media = null,
+    // The GitHub connection of this device: { token, repo, branch }, or null.
+    // It is kept on this device only. The DCC server never gets it.
+    githubLink = null;
   let localLabel = "Opening local storage",
     remoteLabel = "Checking sync";
   const DCC = (window.DCC = window.DCC || {});
@@ -193,8 +196,67 @@
   // The sync target for this account. The owner has the personal vault. Other
   // accounts choose DCC Cloud or "this device only". The server decides; this
   // device remembers the last answer for an offline start.
+  const githubOptions = (link) => ({
+    ...link,
+    notebook: window.JournalNotebook,
+    today,
+    randomTail,
+    index: githubIndex,
+    onIndex: async (next) => { githubIndex = next; await drafts.setMeta("githubIndex", next); }
+  });
+  let githubIndex = {};
+  const cloudTarget = () => Targets.create("cloud", { request: api });
+  const isCloudSlug = (slug) => JournalGitHub.isSlug(slug);
+  // Give a new target each journal of this device that it does not have.
+  // `base` has the version that the target had when this device last used it.
+  // If the target still has that version, nobody changed it, and it gets the
+  // newer journal of this device. In each other case no copy is replaced: the
+  // journal gets the conflict notice and the person chooses.
+  async function carryTo(to, progress = () => {}, base = {}) {
+    const records = (await drafts.list()).filter((r) => isCloudSlug(r.slug));
+    let done = 0, different = 0;
+    for (const record of records) {
+      progress(++done, records.length);
+      // The usual sync sends a journal that has local changes.
+      if (record.dirty || record.pendingCreate) continue;
+      let remote = null;
+      if (to.adopt) {
+        const made = await to.adopt(record);
+        if (made.created) {
+          await drafts.setBase(record.slug, made.node.hash);
+          continue;
+        }
+        remote = made.node;
+      } else {
+        try { remote = await to.read(record.slug); }
+        catch (error) { if (error.status !== 404) throw error; }
+      }
+      if (!remote) {
+        const made = kindOf(record) === "notebook"
+          ? await to.createNotebook({ title: titleOf(record), slug: record.slug })
+          : await to.createDay(record.frontmatter?.date || record.slug.slice(-10));
+        remote = made.node;
+        if (made.created || !(remote.body || "").trim()) {
+          const out = await to.write({ ...record, hash: remote.hash });
+          await drafts.setBase(record.slug, out.hash);
+          continue;
+        }
+      }
+      if (remote.hash === record.hash) continue;
+      if (base[record.slug] && remote.hash === base[record.slug]) {
+        // The target refuses this write if a second device changed the journal.
+        const out = await to.write({ ...record, hash: remote.hash });
+        await drafts.setBase(record.slug, out.hash);
+        continue;
+      }
+      await drafts.markConflict(record.slug, `${to.noun} has a different version of this journal`);
+      different++;
+    }
+    return { count: records.length, different };
+  }
   async function setTarget(id) {
-    target = Targets.create(id, { request: api });
+    if (id === "github" && !githubLink) id = "device";
+    target = Targets.create(id, { request: api, github: id === "github" ? githubOptions(githubLink) : undefined });
     await useMedia();
     if (id === "device") {
       deviceOnlySince = (await drafts.getMeta("deviceOnlySince")) || (await drafts.setMeta("deviceOnlySince", Date.now()));
@@ -212,13 +274,28 @@
       else {
         cloudSettings = await Targets.readSettings(api);
         id = cloudSettings.syncTarget;
+        if (id === "github") throw new Error("Unknown sync target");
       }
       if (!Targets.DEFS[id]) throw new Error("Unknown sync target");
+      // DCC Cloud did not get the changes that went to GitHub. Before DCC Cloud
+      // is used again, it gets the journals of this device. If that fails, the
+      // target stays unconfirmed and this runs again later.
+      if (id === "cloud" && (await drafts.getMeta("cloudBehind"))) {
+        await carryTo(cloudTarget(), undefined, (await drafts.getMeta("cloudBase")) || {});
+        await drafts.setMeta("cloudBehind", false);
+      }
+      const here = id === "device" && githubLink ? "github" : id;
       // The account went to "device only" on a different device. Bring the cloud
       // copies here first, so no journal is out of reach on this device. If the
       // copy fails, the target stays unconfirmed and this runs again later.
-      if (id === "device" && remembered !== "device")
-        await pullAll(Targets.create("cloud", { request: api }));
+      if (id === "device" && remembered !== "device" && remembered !== "github")
+        await pullAll(cloudTarget());
+      // The account uses DCC Cloud again. This device forgets the GitHub token.
+      if (id === "cloud" && githubLink) {
+        githubLink = null;
+        await drafts.setMeta("github", null);
+      }
+      id = here;
       targetVerified = true;
       await drafts.setMeta("syncTarget", id);
     } catch {
@@ -226,7 +303,7 @@
       // the personal vault for an account that the server said is not the owner.
       // Before sync targets, only the owner had a Library on a device.
       const notOwner = !!me && me.personalVault !== true;
-      if (Targets.DEFS[remembered] && !(notOwner && remembered === "vault")) id = remembered;
+      if (Targets.DEFS[remembered] && !(notOwner && remembered === "vault") && !(remembered === "github" && !githubLink)) id = remembered;
       else id = !notOwner && (await drafts.list()).length ? "vault" : "cloud";
       targetVerified = false;
     }
@@ -449,7 +526,10 @@
         // An entry deleted on another device: drop this device's clean cached copy.
         // Records with unsynced edits or conflicts stay, so no local writing is lost.
         const remote = new Set(nodes.map((node) => node.slug));
-        const gone = records.filter((r) => !remote.has(r.slug) && !r.dirty && !r.conflict && !r.pendingCreate);
+        // An empty GitHub list can be a new or a wrong repository. It never
+        // removes the copies on this device.
+        const trusted = target.id !== "github" || nodes.length > 0;
+        const gone = !trusted ? [] : records.filter((r) => !remote.has(r.slug) && !r.dirty && !r.conflict && !r.pendingCreate);
         if (gone.length) {
           await Promise.all(gone.map((r) => drafts.remove(r.slug)));
           const goneSlugs = new Set(gone.map((r) => r.slug));
@@ -1053,18 +1133,41 @@
       (photos.length ? ` and ${photos.length} ${photos.length === 1 ? "photo" : "photos"}` : "");
     return complete ? `Exported ${count}` : `Exported the ${count} on this device. Connect to export the others`;
   }
-  async function chooseTarget(next) {
-    if (target.id === "vault" || next === target.id) return;
+  // `link` is the checked GitHub connection, for next === "github" only.
+  async function chooseTarget(next, link, progress) {
+    if (target.id === "vault" || (next === target.id && !link)) return;
     if (!Targets.DEFS[next] || next === "vault") throw new Error("Choose a sync target from the list");
+    if (next === "github" && !link) throw new Error("Connect GitHub first");
     if (!navigator.onLine) throw new Error("Connect to the internet to change where your journals sync");
     if (!(await flush())) throw new Error("Could not save the open journal first. Try again");
-    if (next === "device") {
-      // Sync stops after this. First send local changes, then bring every cloud
-      // journal onto this device. The cloud copies are not deleted.
+    if (target.remote) {
+      // The old target stops after this. First send local changes, then bring
+      // each of its journals onto this device. Its copies are not deleted.
       await syncJournals();
       await pullAll();
     }
+    await checkAccount();
+    if (next === "github") {
+      // The repository gets each journal before this device starts to use it.
+      // If this fails, nothing changes.
+      githubIndex = {};
+      await carryTo(Targets.create("github", { github: { ...githubOptions(link), index: {}, onIndex: undefined } }), progress);
+      // Remember the versions that DCC Cloud has now. DCC Cloud does not get
+      // the changes that go to GitHub after this.
+      if (!(await drafts.getMeta("cloudBehind"))) {
+        const versions = (await drafts.list()).filter((r) => isCloudSlug(r.slug) && r.hash && !r.pendingCreate).map((r) => [r.slug, r.hash]);
+        await drafts.setMeta("cloudBase", Object.fromEntries(versions));
+        await drafts.setMeta("cloudBehind", true);
+      }
+    } else if (next === "cloud" && (await drafts.getMeta("cloudBehind"))) {
+      await carryTo(cloudTarget(), progress, (await drafts.getMeta("cloudBase")) || {});
+    }
     cloudSettings = await Targets.saveSettings(api, next);
+    if (next === "cloud") await drafts.setMeta("cloudBehind", false);
+    // The token is removed from this device when GitHub is not the target.
+    githubLink = next === "github" ? { token: link.token, repo: link.repo, branch: link.branch } : null;
+    await drafts.setMeta("github", githubLink);
+    if (!githubLink) await drafts.setMeta("githubIndex", (githubIndex = {}));
     mediaFullUntil = 0;
     targetVerified = true;
     await drafts.setMeta("syncTarget", next);
@@ -1142,7 +1245,7 @@
             photoFact.append(get);
           }
         }).catch(() => {});
-      else if (target.id === "device" && mine.count)
+      else if (target.id !== "cloud" && mine.count)
         photoFact.append(make("small", "lr-storage-usage", "These photos are on this device only. Export all to make a backup"));
     }
     // The browser can clear site data when the device is low on space, unless
@@ -1181,10 +1284,60 @@
       chooser.append(label);
       return { input, words };
     };
+    let githubForm = null;
     if (target.id === "vault") option("vault", { disabled: true });
     else {
       const cloudOption = option("cloud");
       option("device");
+      const githubOption = option("github");
+      if (githubLink) githubOption.words.append(make("small", "lr-storage-usage", `Connected to ${githubLink.repo}`));
+      const finish = (text) => { dialog.close(); dialog.remove(); DCC.toast(text); };
+      // The form to connect a repository. The token goes to GitHub only.
+      githubForm = make("form", "lr-github-form");
+      githubForm.hidden = true;
+      const field = (labelText, input) => {
+        const label = make("label", "lr-github-field");
+        label.append(make("span", "", labelText), input);
+        return label;
+      };
+      const repoInput = make("input");
+      Object.assign(repoInput, { type: "text", name: "repo", placeholder: "owner/name", required: true, autocomplete: "off", spellcheck: false, value: githubLink?.repo || "" });
+      repoInput.autocapitalize = "off";
+      const tokenInput = make("input");
+      Object.assign(tokenInput, { type: "password", name: "token", placeholder: "github_pat_...", required: true, autocomplete: "off" });
+      const help = make("p", "lr-sub");
+      const tokenLink = make("a", "", "Make a token on GitHub");
+      Object.assign(tokenLink, { href: "https://github.com/settings/personal-access-tokens/new", target: "_blank", rel: "noopener noreferrer" });
+      help.append("1. Make a private repository. 2. ", tokenLink,
+        ": a fine-grained token, for that repository only, with Contents: Read and write. 3. Paste it here. The token stays on this device. DCC does not get it. Connect each device one time.");
+      const connect = make("button", "lr-button primary", "Connect GitHub");
+      connect.type = "submit";
+      const cancel = make("button", "lr-button", "Cancel");
+      cancel.type = "button";
+      const buttons = make("div", "lr-actions");
+      buttons.append(connect, cancel);
+      githubForm.append(help, field("Repository", repoInput), field("Token", tokenInput), buttons);
+      const closeForm = () => {
+        githubForm.hidden = true;
+        tokenInput.value = "";
+        chooser.disabled = false;
+        chooser.querySelectorAll("input").forEach((input) => (input.checked = input.value === target.id));
+      };
+      cancel.onclick = closeForm;
+      githubForm.onsubmit = async (event) => {
+        event.preventDefault();
+        connect.disabled = cancel.disabled = true;
+        say("Checking the repository");
+        try {
+          const link = await JournalGitHub.check({ token: tokenInput.value, repo: repoInput.value });
+          tokenInput.value = "";
+          await chooseTarget("github", link, (done, total) => say(`Copying journals to GitHub: ${done} of ${total}`));
+          finish(`Journals now sync to ${link.repo} on GitHub`);
+        } catch (error) {
+          connect.disabled = cancel.disabled = false;
+          say(error.status === 409 ? "The repository changed during the copy. Try again" : error.message || "Could not connect GitHub");
+        }
+      };
       const usage = make("small", "lr-storage-usage");
       cloudOption.words.append(usage);
       const paintUsage = () => {
@@ -1196,13 +1349,20 @@
       if (navigator.onLine) Targets.readSettings(api).then((fresh) => { cloudSettings = fresh; paintUsage(); }).catch(() => {});
       chooser.onchange = async (event) => {
         const next = event.target.value;
+        if (next === "github") {
+          // The target changes only after the form checks the repository.
+          chooser.disabled = true;
+          githubForm.hidden = false;
+          say("");
+          repoInput.focus();
+          return;
+        }
         chooser.disabled = true;
         say(next === "device" ? "Copying every journal to this device" : `Connecting ${Targets.DEFS[next].name}`);
         try {
-          await chooseTarget(next);
-          dialog.close();
-          dialog.remove();
-          DCC.toast(next === "device" ? "Journals now stay on this device only. The DCC Cloud copies are kept but do not update" : `Journals now sync to ${target.name}`);
+          const from = target;
+          await chooseTarget(next, undefined, (done, total) => say(`Copying journals to ${Targets.DEFS[next].name}: ${done} of ${total}`));
+          finish(next === "device" ? `Journals now stay on this device only. The ${from.noun} copies are kept but do not update` : `Journals now sync to ${target.name}`);
         } catch (error) {
           chooser.disabled = false;
           chooser.querySelectorAll("input").forEach((input) => (input.checked = input.value === target.id));
@@ -1210,7 +1370,6 @@
         }
       };
     }
-    option("github", { disabled: true, name: "Your own GitHub repository", about: "Not available yet. This comes in a later update." });
     const actions = make("div", "lr-actions");
     const exportButton = make("button", "lr-button", "Export all (.zip)");
     exportButton.type = "button";
@@ -1224,7 +1383,7 @@
     close.type = "button";
     close.onclick = () => { dialog.close(); dialog.remove(); };
     actions.append(exportButton, close);
-    dialog.append(title, facts, chooser, message, actions);
+    dialog.append(title, facts, chooser, ...(githubForm ? [githubForm] : []), message, actions);
     document.body.append(dialog);
     dialog.showModal();
   }
@@ -1287,6 +1446,9 @@
       await drafts.list();
       await drafts.deviceId();
       tombstones = ((await drafts.getMeta("tombstones")) || []).filter((t) => t && t.slug);
+      const savedLink = await drafts.getMeta("github");
+      githubLink = savedLink && JournalGitHub.cleanToken(savedLink.token) && JournalGitHub.parseRepo(savedLink.repo) ? savedLink : null;
+      githubIndex = (githubLink && (await drafts.getMeta("githubIndex"))) || {};
       media = JournalMedia.create(owner, {
         request: api,
         device: async () => ({ id: await drafts.deviceId(), label: (await drafts.getMeta("deviceLabel")) || JournalMedia.deviceLabel(navigator.userAgent) })
@@ -1324,9 +1486,11 @@
         // The retired Ink worker shared this scope. Remove it on every device.
         for (const old of await navigator.serviceWorker.getRegistrations().catch(() => []))
           if (old.active?.scriptURL?.endsWith("/ink-sw.js") || old.waiting?.scriptURL?.endsWith("/ink-sw.js")) await old.unregister();
-        const registration = await navigator.serviceWorker.register("/library-sw.js");
+        // The Library works without the offline shell. Some browsers refuse a
+        // service worker (for example, in a private window).
+        const registration = await navigator.serviceWorker.register("/library-sw.js").catch(() => null);
         const offer = () => {
-          if (!registration.waiting) return;
+          if (!registration?.waiting) return;
           const update = document.createElement("button");
           update.className = "lr-button lr-update";
           update.textContent = "App update ready. Reload when saved";
@@ -1338,7 +1502,7 @@
           document.body.append(update);
         };
         offer();
-        registration.addEventListener("updatefound", () =>
+        registration?.addEventListener("updatefound", () =>
           registration.installing?.addEventListener("statechange", offer)
         );
       }

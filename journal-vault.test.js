@@ -211,8 +211,8 @@ test("export: a stored zip with correct checksums and one file for each journal"
   assert.equal(new TextDecoder().decode(zip.slice(30 + 22, 30 + 22 + 8)), "Day text");
 });
 
-test("sync targets: three targets, one wording constant", async () => {
-  assert.deepEqual(Object.keys(JournalTargets.DEFS), ["vault", "cloud", "device"]);
+test("sync targets: four targets, one wording constant", async () => {
+  assert.deepEqual(Object.keys(JournalTargets.DEFS), ["vault", "cloud", "device", "github"]);
   assert.ok(JournalTargets.COPY_SETS[JournalTargets.SYNC_COPY]);
   assert.ok(Object.keys(JournalTargets.COPY_SETS).length >= 3);
   for (const set of Object.values(JournalTargets.COPY_SETS))
