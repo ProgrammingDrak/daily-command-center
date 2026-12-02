@@ -434,6 +434,9 @@ app.get("/vendor/drake-auth/browser.js", (req, res) => res.sendFile(require.reso
 // ── SSE ──
 const sseClients = new Map();
 const sseAccounts = new Map();
+// Live connections of the vault owner. Vault events carry note slugs, so they
+// go to these connections only, never to other accounts.
+const vaultOwnerSse = new Set();
 // Shared-link viewers: capped, coalesced, heartbeated (lib/public-sse.js).
 const MAX_PUBLIC_SSE_CLIENTS = 100;
 const MAX_PUBLIC_SSE_PER_WORKSPACE = 20;
@@ -446,12 +449,14 @@ app.get("/api/events", (req, res) => {
   const wsId = req.workspaceId || "__global";
   if (!sseClients.has(wsId)) sseClients.set(wsId, new Set());
   sseClients.get(wsId).add(res);
+  if (isAdminSession(req)) vaultOwnerSse.add(res);
   const userId = req.session?.userId;
   if (userId) {
     if (!sseAccounts.has(userId)) sseAccounts.set(userId, new Map());
     sseAccounts.get(userId).set(res, wsId);
   }
   req.on("close", () => {
+    vaultOwnerSse.delete(res);
     const clients = sseClients.get(wsId);
     clients.delete(res);
     if (!clients.size) sseClients.delete(wsId);
@@ -463,6 +468,12 @@ app.get("/api/events", (req, res) => {
   });
 });
 
+function broadcastVaultOwner(eventType, data) {
+  const payload = JSON.stringify({ type: eventType, ...data });
+  for (const client of vaultOwnerSse) client.write(`data: ${payload}
+
+`);
+}
 function broadcast(eventType, data, workspaceId) {
   const payload = JSON.stringify({ type: eventType, ...data });
   let targets;
@@ -1239,6 +1250,8 @@ app.get(["/library", "/library.html"], requireAdmin, (_req, res) => { res.sendFi
 // Keep existing authentication and account binding ahead of the launch redirect.
 app.get(["/glasses", "/glasses.html"], require("./lib/glasses-launch"));
 app.get(["/", "/index.html"], require("./lib/glasses-shell")(PROJECT_DIR));
+// The vault and data folders are inside PROJECT_DIR. Never serve them as files.
+app.use(require("./lib/private-paths").privatePathGuard({ projectDir: PROJECT_DIR, vaultDir: VAULT_DIR, dataDir: DATA_DIR }));
 app.use(express.static(PROJECT_DIR, { extensions: ["html"], etag: false, lastModified: false, setHeaders: (res) => { res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate"); res.setHeader("Pragma", "no-cache"); } }));
 app.get("/guided", (req, res) => { res.setHeader("Cache-Control", "private, no-store"); res.sendFile(path.join(PROJECT_DIR, "guided.html")); });
 app.get("/", (req, res) => { res.sendFile(path.join(PROJECT_DIR, "index.html")); });
@@ -1262,11 +1275,11 @@ async function initVault() {
     // line below awaits BEFORE VaultStore.init() indexes — order per UNLOCK.md.
     gitcryptKeyB64: VAULT_GITCRYPT_KEY_B64,
   });
-  syncMgr.on("status", (s) => broadcast("vault-sync-status", s));
+  syncMgr.on("status", (s) => broadcastVaultOwner("vault-sync-status", s));
   await syncMgr.init();
   vault = new VaultStore({ vaultDir: VAULT_DIR, indexFile: VAULT_INDEX_FILE });
   vault.on("vault-changed", (evt) => {
-    broadcast("vault-changed", evt);
+    broadcastVaultOwner("vault-changed", evt);
     if (evt.source !== "local") {
       // External edit (Obsidian via git pull or manual). No commit needed.
       return;

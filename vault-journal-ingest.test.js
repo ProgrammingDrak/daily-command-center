@@ -31,6 +31,9 @@ async function startVault() {
     syncMgr: null,
     VAULT_REPO_URL: "",
     VAULT_SENSITIVE_PIN: "",
+    // The service token opens the ingest route only. The tests attach files
+    // and read results back as the vault owner.
+    isAdminSession: () => true,
     getTodayStr: () => "2026-08-07",
   });
   const server = await new Promise((resolve) => {

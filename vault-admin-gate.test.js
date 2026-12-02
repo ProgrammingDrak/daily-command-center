@@ -51,7 +51,13 @@ test("vaultAccessAllowed: owner session or verified service call only", () => {
   const allowed = mountVault.vaultAccessAllowed;
   assert.strictEqual(allowed({ isAdminSession: () => true }, request()), true);
   assert.strictEqual(allowed({ isAdminSession: () => false }, request()), false);
-  assert.strictEqual(allowed({ isAdminSession: () => false }, request({ dccServiceAuth: { userId: 1 } })), true);
+  // A service token opens its two routes only, never the other vault routes.
+  const service = request({ dccServiceAuth: { userId: 1 } });
+  assert.strictEqual(allowed({ isAdminSession: () => false }, service, "POST /api/vault/digest"), true);
+  assert.strictEqual(allowed({ isAdminSession: () => false }, service, "POST /api/vault/journal-image-ingest"), true);
+  assert.strictEqual(allowed({ isAdminSession: () => false }, service, "GET /api/vault/digest"), false);
+  assert.strictEqual(allowed({ isAdminSession: () => false }, service, "GET /api/vault/nodes"), false);
+  assert.strictEqual(allowed({ isAdminSession: () => false }, service), false);
   // Fails closed: no admin check in ctx, or a check that returns a truthy non-boolean.
   assert.strictEqual(allowed({}, request()), false);
   assert.strictEqual(allowed({ isAdminSession: () => "yes" }, request()), false);
@@ -104,14 +110,27 @@ test("the owner still reads and lists notes", async () => {
   });
 });
 
-test("a verified service call passes the gate without an admin session", async () => {
+test("a verified service call reaches its own routes and no others", async () => {
   await withVault(async (vault) => {
     const routes = mountRecorded(ctxFor(vault, () => false));
-    const list = reply();
-    routes.find((r) => r.method === "GET" && r.routePath === "/api/vault/nodes").handler(
-      request({ session: {}, dccServiceAuth: { userId: 1, workspaceId: "ws-1", source: "sweep-suite" } }), list);
-    assert.strictEqual(list.statusCode, 200);
+    const service = () => request({ session: {}, dccServiceAuth: { userId: 1, workspaceId: "ws-1", source: "sweep-suite" } });
+    const find = (method, routePath) => routes.find((r) => r.method === method && r.routePath === routePath).handler;
+    const digest = reply();
+    await find("POST", "/api/vault/digest")(service(), digest);
+    assert.notStrictEqual(digest.statusCode, 403, "the digest service route is open to the service token");
+    for (const [method, routePath] of [["GET", "/api/vault/nodes"], ["GET", "/api/vault/node/*"], ["PUT", "/api/vault/node/*"], ["DELETE", "/api/vault/node/*"]]) {
+      const res = reply();
+      find(method, routePath)(service(), res);
+      assert.strictEqual(res.statusCode, 403, `${method} ${routePath} stays closed to a service token`);
+    }
   });
+});
+
+test("a route with a handler that is not a function cannot be mounted", () => {
+  const source = fs.readFileSync(path.join(__dirname, "routes", "vault.js"), "utf8");
+  assert.match(source, /every handler must be a function/);
+  // No route in the module goes around the wrapped app.
+  assert.strictEqual((source.match(/rawApp/g) || []).length, 2);
 });
 
 test("server.js wiring: admin check reaches the routes, service auth stays on two vault paths", () => {
@@ -122,4 +141,40 @@ test("server.js wiring: admin check reaches the routes, service auth stays on tw
   assert.ok(source.indexOf('require("./routes/places")(app, ctx)') < source.indexOf('require("./routes/vault")(app, ctx)'));
   const servicePaths = [...source.matchAll(/req\.path === "(\/api\/vault\/[^"]+)"[^\n]*attachSweepServiceAuth/g)].map((m) => m[1]).sort();
   assert.deepStrictEqual(servicePaths, ["/api/vault/digest", "/api/vault/journal-image-ingest"]);
+});
+
+test("private folders are never served as static files", () => {
+  const { privateRoots, isPrivatePath, privatePathGuard } = require("./lib/private-paths");
+  const projectDir = path.resolve("/srv/app");
+  const roots = privateRoots({ projectDir, vaultDir: path.join(projectDir, "storage", "mind"), dataDir: path.join(projectDir, "data") });
+  assert.deepStrictEqual(roots.sort(), ["data", "storage/mind", "vault"]);
+  // A vault outside the project folder adds nothing, and the defaults stay.
+  assert.deepStrictEqual(privateRoots({ projectDir, vaultDir: path.resolve("/mnt/vault") }).sort(), ["data", "vault"]);
+  for (const blocked of [
+    "/vault/notes/secret.md", "/vault", "/VAULT/private/x.md", "/vault/.git/config", "/vault/.git/git-crypt/keys/default",
+    "/data/blocks.db", "/data/gcal-tokens.json", "/data/.session-secret", "/storage/mind/journal/2026/2026-12-01.md",
+    "/.env", "/.git/config", "/public/.hidden/x", "/%76ault/notes/secret.md", "/vault%2Fnotes%2Fsecret.md", "/vault\\notes\\secret.md", "//vault//notes", "/%E0%A4%A",
+  ]) assert.strictEqual(isPrivatePath(blocked, roots), true, `${blocked} is blocked`);
+  for (const open of ["/", "/index.html", "/library", "/library-sw.js", "/public/js/vault-tab.js", "/vaults.html", "/database.js", "/design/x.png", "/api/vault/nodes"])
+    assert.strictEqual(isPrivatePath(open, roots), false, `${open} is served`);
+
+  const guard = privatePathGuard({ projectDir, vaultDir: path.join(projectDir, "vault"), dataDir: path.join(projectDir, "data") });
+  const res = reply();
+  res.type = () => res;
+  let passed = false;
+  guard({ path: "/vault/notes/secret.md" }, res, () => { passed = true; });
+  assert.strictEqual(res.statusCode, 404);
+  assert.strictEqual(passed, false);
+  guard({ path: "/index.html" }, reply(), () => { passed = true; });
+  assert.strictEqual(passed, true);
+});
+
+test("server.js wiring: the guard runs before static files, and vault events go to the owner only", () => {
+  const source = fs.readFileSync(path.join(__dirname, "server.js"), "utf8");
+  const guard = source.indexOf('privatePathGuard({ projectDir: PROJECT_DIR, vaultDir: VAULT_DIR, dataDir: DATA_DIR })');
+  assert.ok(guard > 0 && guard < source.indexOf("app.use(express.static(PROJECT_DIR"), "the guard is mounted before the project static mount");
+  assert.doesNotMatch(source, /broadcast\("vault-/, "no vault event goes to every account");
+  assert.match(source, /broadcastVaultOwner\("vault-changed"/);
+  assert.match(source, /broadcastVaultOwner\("vault-sync-status"/);
+  assert.match(source, /if \(isAdminSession\(req\)\) vaultOwnerSse\.add\(res\);/);
 });
