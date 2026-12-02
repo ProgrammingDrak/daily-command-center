@@ -49,7 +49,7 @@ function mountRoutes(store, sync) {
     put: (p, ...h) => { rm["PUT " + p] = h[h.length - 1]; },
     delete: (p, ...h) => { rm["DELETE " + p] = h[h.length - 1]; },
   };
-  const ctx = { VAULT_REPO_URL: null, VAULT_SENSITIVE_PIN: "1234", syncMgr: sync || { notifyChange() {} }, vault: store };
+  const ctx = { VAULT_REPO_URL: null, isAdminSession: () => true, VAULT_SENSITIVE_PIN: "1234", syncMgr: sync || { notifyChange() {} }, vault: store };
   routeMod(app, ctx);
   return rm;
 }

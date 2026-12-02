@@ -542,7 +542,39 @@ function renderDigestMarkdown(d) {
   return L.join("\n");
 }
 
-function mount(app, ctx) {
+// ── Access gate ──
+// The vault is the owner's personal Mycelium vault, and DCC has many accounts.
+// Every route this module mounts is closed unless the request is:
+//   - the vault owner's (admin) browser session, or
+//   - a service call to one of SERVICE_ROUTES: server.js verified a service
+//     token for that exact route and set req.dccServiceAuth.
+// It fails closed: a ctx without an admin check allows only service calls.
+// The only routes a service token may call. server.js checks the token.
+const SERVICE_ROUTES = new Set(["POST /api/vault/digest", "POST /api/vault/journal-image-ingest"]);
+function vaultAccessAllowed(ctx, req, route) {
+  if (req && req.dccServiceAuth && SERVICE_ROUTES.has(route)) return true;
+  return typeof ctx.isAdminSession === "function" && ctx.isAdminSession(req) === true;
+}
+
+// Wraps the app so that no route in this module can be added without the gate.
+function guardVaultRoutes(app, ctx) {
+  const guard = (method, routePath, handler) => function vaultGate(req, res, ...rest) {
+    if (vaultAccessAllowed(ctx, req, `${method.toUpperCase()} ${routePath}`)) return handler.call(this, req, res, ...rest);
+    // The share target is a form post from the share sheet, so it answers with
+    // the same redirect as a failed share, not JSON.
+    if (routePath === "/api/vault/share") return res.redirect(303, "/?vault_share=err");
+    return res.status(403).json({ error: "Personal vault access required" });
+  };
+  const wrap = (method) => (routePath, ...handlers) =>
+    app[method](routePath, ...handlers.map((h) => {
+      if (typeof h !== "function") throw new TypeError(`vault route ${routePath}: every handler must be a function`);
+      return guard(method, routePath, h);
+    }));
+  return { get: wrap("get"), post: wrap("post"), put: wrap("put"), delete: wrap("delete"), patch: wrap("patch") };
+}
+
+function mount(rawApp, ctx) {
+  const app = guardVaultRoutes(rawApp, ctx);
   const { VAULT_REPO_URL } = ctx;
   const journalIngestQueues = new Map();
   const mediaWriteQueues = new Map();
@@ -2040,6 +2072,7 @@ app.post("/api/vault/flush", async (req, res) => {
 }
 
 module.exports = mount;
+module.exports.vaultAccessAllowed = vaultAccessAllowed;
 // Exposed for unit tests (vault-b1.test.js, vault-b2.test.js).
 module.exports.renderWikilinks = renderWikilinks;
 module.exports.isSensitiveSlug = isSensitiveSlug;

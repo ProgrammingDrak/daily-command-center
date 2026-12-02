@@ -24,11 +24,16 @@ async function startVault() {
   await vault.init();
   const app = express();
   app.use(express.json());
+  // server.js sets this after it verifies the service token for this route.
+  app.use((req, _res, next) => { req.dccServiceAuth = { userId: 1, workspaceId: "ws-1", source: "test" }; next(); });
   mountVault(app, {
     vault,
     syncMgr: null,
     VAULT_REPO_URL: "",
     VAULT_SENSITIVE_PIN: "",
+    // The service token opens the ingest route only. The tests attach files
+    // and read results back as the vault owner.
+    isAdminSession: () => true,
     getTodayStr: () => "2026-08-07",
   });
   const server = await new Promise((resolve) => {
