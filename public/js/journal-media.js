@@ -12,6 +12,8 @@
   const LOWRES_MAX_BYTES = 500 * 1024;
   const ORIGINAL_MAX_BYTES = 50 * 1024 * 1024;
   const REMOTE = "/api/journal-vault/media/";
+  const RELAY = "/api/journal-vault/relay";
+  const WRITE = { "X-DCC-Journal": "1" };
   // Each step is tried in sequence until the copy is small enough.
   const STEPS = [[1600, 0.82], [1600, 0.68], [1280, 0.72], [1024, 0.7], [800, 0.66], [640, 0.6], [480, 0.5]];
   const HASH_RE = /^[a-f0-9]{64}$/;
@@ -149,7 +151,7 @@
         for (const field of ["name", "mime", "bytes", "width", "height"]) form.append(field, String(record[field] ?? ""));
         form.append("deviceId", me.id);
         form.append("deviceLabel", me.label);
-        form.append("lowres", record.lowres, "lowres.jpg");
+        if (record.lowres) form.append("lowres", record.lowres, "lowres.jpg");
         try {
           await request(REMOTE + record.hash, { method: "PUT", headers: { "X-DCC-Journal": "1" }, body: form });
           record.synced = true;
@@ -163,6 +165,60 @@
         }
         await store("readwrite", (files) => files.put(record));
         remember(record);
+      }
+      return out;
+    }
+    // Ask for the full file of photos that this device does not hold. A device
+    // that holds them sends them through the relay when its Library is open.
+    async function want(hashes) {
+      const me = await device();
+      return request(RELAY + "/requests", {
+        method: "POST", headers: { ...WRITE, "Content-Type": "application/json" },
+        body: JSON.stringify({ hashes: hashes.filter((hash) => HASH_RE.test(hash) && !records.get(hash)?.held), deviceId: me.id })
+      });
+    }
+    // One relay pass: send the full files that a different device asked for,
+    // then get the full files that are ready for this device.
+    async function relay() {
+      const out = { sent: 0, received: 0, waiting: 0, full: false };
+      const me = await device();
+      const state = await request(RELAY + "?device=" + encodeURIComponent(me.id));
+      out.waiting = state.waiting;
+      for (const item of state.wanted) {
+        if (out.full) break;
+        const record = await store("readonly", (files) => files.get(item.hash));
+        if (!record?.full || record.full.size > state.fileMaxBytes) continue;
+        const form = new FormData();
+        form.append("deviceId", me.id);
+        form.append("file", record.full, "file");
+        try {
+          if ((await request(`${RELAY}/${item.hash}`, { method: "PUT", headers: WRITE, body: form })).stored) out.sent++;
+        } catch (error) {
+          if (error.status === 413 && error.data?.code === "relay_quota") out.full = true;
+          else if (![400, 404, 413].includes(error.status)) throw error;
+        }
+      }
+      for (const item of state.ready) {
+        const res = await root.fetch(`${RELAY}/${item.hash}`, { credentials: "same-origin", cache: "no-store" });
+        if (!res.ok) continue;
+        const buffer = await res.arrayBuffer();
+        // The bytes must be the photo. A wrong file is not stored.
+        if (hex(await root.crypto.subtle.digest("SHA-256", buffer)) === item.hash) {
+          const full = new Blob([buffer], { type: /^image\//.test(item.mime) ? item.mime : "application/octet-stream" });
+          const known = await store("readonly", (files) => files.get(item.hash));
+          const lowres = known?.lowres || (await reduce(full).catch(() => null))?.blob || null;
+          const record = {
+            hash: item.hash, name: item.name, mime: item.mime, bytes: item.bytes, width: item.width, height: item.height,
+            ...known, full, lowres, addedAt: known?.addedAt || Date.now(),
+            // Not synced: the next sync adds this device to the holders list.
+            synced: false
+          };
+          await store("readwrite", (files) => files.put(record));
+          remember(record);
+          out.received++;
+        }
+        // The slot is removed in the two cases, so the server holds the bytes no longer.
+        await request(`${RELAY}/${item.hash}`, { method: "DELETE", headers: WRITE }).catch(() => {});
       }
       return out;
     }
@@ -181,8 +237,8 @@
         if (record.full) out.push({ name: exportName(record), blob: record.full });
       return out;
     }
-    return { ready, src, add, sync, list, stats, exportFiles, has: (hash) => !!records.get(hash)?.held };
+    return { ready, src, add, sync, want, relay, list, stats, exportFiles, has: (hash) => !!records.get(hash)?.held };
   }
 
-  return { create, fit, deviceLabel, exportName, safetyLine, LOWRES_MAX_BYTES, ORIGINAL_MAX_BYTES, HASH_RE, REMOTE };
+  return { create, fit, deviceLabel, exportName, safetyLine, RELAY, LOWRES_MAX_BYTES, ORIGINAL_MAX_BYTES, HASH_RE, REMOTE };
 });

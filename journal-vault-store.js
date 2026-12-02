@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS journal_media_lowres (
   PRIMARY KEY (user_id, hash),
   FOREIGN KEY (user_id, hash) REFERENCES journal_media(user_id, hash)
 );
+CREATE TABLE IF NOT EXISTS journal_relay_slots (
+  user_id INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  requested_at TIMESTAMPTZ NOT NULL,
+  size BIGINT NOT NULL DEFAULT 0,
+  data BYTEA,
+  uploaded_by TEXT,
+  uploaded_at TIMESTAMPTZ,
+  expires_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (user_id, hash),
+  FOREIGN KEY (user_id, hash) REFERENCES journal_media(user_id, hash)
+);
+CREATE INDEX IF NOT EXISTS journal_relay_slots_expiry ON journal_relay_slots (expires_at);
 `;
 
 const MB = 1024 * 1024;
@@ -77,6 +91,14 @@ const HOLDERS_MAX = 20;
 const MEDIA_MAX_ITEMS = 5000;
 // Advisory lock class: one photo write at a time for each account.
 const MEDIA_LOCK = 7411;
+// The relay moves a full file from one device to a second device of the same
+// account. The server holds the bytes only between the upload and the pickup.
+const RELAY_FILE_MAX_BYTES = 25 * MB;
+const RELAY_QUOTA_BYTES = 100 * MB;
+const RELAY_OPEN_MAX = 200;
+const RELAY_REQUEST_DAYS = 30;
+const RELAY_SLOT_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const HASH_RE = /^[a-f0-9]{64}$/;
 const DEVICE_RE = /^[A-Za-z0-9-]{8,64}$/;
 const SYNC_TARGETS = Object.freeze(["device", "cloud"]);
@@ -146,6 +168,18 @@ const mediaView = (row, holders) => ({
   lowres: Number(row.lowres_bytes ?? row.lowresBytes ?? 0) > 0,
   holders: holders.map((h) => ({ device: h.device_id ?? h.id, label: h.label, verified_at: new Date(h.verified_at).toISOString() }))
 });
+const sha256 = (bytes) => require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+// The server has the bytes here, so it checks them: the size and the SHA-256
+// must be those of the photo that the account asked for.
+function checkRelayFile(hash, bytes, manifestBytes) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length) throw fail("The file is empty");
+  if (bytes.length > RELAY_FILE_MAX_BYTES) throw fail("The file is larger than 25 MB. Use Export all to move it", 413, { code: "relay_too_large" });
+  if (bytes.length !== Number(manifestBytes) || sha256(bytes) !== hash)
+    throw fail("The file is not the photo that was asked for", 400, { code: "hash_mismatch" });
+}
+const relayFull = (usage, quota) =>
+  fail("The relay is full. Open the Library on the device that waits for photos", 413, { code: "relay_quota", usage, quota });
+const cleanHashes = (hashes) => [...new Set((Array.isArray(hashes) ? hashes : []).map(String).filter((h) => HASH_RE.test(h)))].slice(0, 100);
 const needsSource = () => fail("A reduced copy or a device is required for a new photo");
 const tooMany = () => fail("Your DCC Cloud photo list is full. The photo is safe on this device", 413, { code: "media_count", quota: MEDIA_MAX_ITEMS });
 const mediaFull = (usage, quota) =>
@@ -160,7 +194,11 @@ const userOf = (userId) => {
 };
 
 // The same contract as createPgStore. Tests and the Library review server use it.
-function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_QUOTA_BYTES, mediaMaxItems = MEDIA_MAX_ITEMS } = {}) {
+function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_QUOTA_BYTES, mediaMaxItems = MEDIA_MAX_ITEMS, relayQuotaBytes = RELAY_QUOTA_BYTES, now = Date.now } = {}) {
+  const slots = new Map(); // `${userId}\n${hash}` -> { hash, requestedBy, data, size, expiresAt }
+  const slotsOf = (id) => [...slots].filter(([key]) => key.startsWith(`${id}\n`)).map(([, slot]) => slot);
+  const purge = () => { for (const [key, slot] of slots) if (slot.expiresAt <= now()) slots.delete(key); };
+  const relayUsage = async (userId) => (purge(), slotsOf(userOf(userId)).reduce((sum, slot) => sum + slot.size, 0));
   const notes = new Map(); // `${userId}\n${slug}` -> row
   const settings = new Map();
   const media = new Map(); // `${userId}\n${hash}` -> { ...manifest, lowresBytes, lowres, holders: Map }
@@ -221,6 +259,51 @@ function createMemoryStore({ quotaBytes = QUOTA_BYTES, mediaQuotaBytes = MEDIA_Q
     async removeHolder(userId, hash, deviceId) {
       const row = mediaOf(userId, hash);
       return row ? row.holders.delete(String(deviceId)) : false;
+    },
+    relayUsage,
+    relayQuota: relayQuotaBytes,
+    async relayRequest(userId, hashes, device) {
+      const id = userOf(userId), from = normalizeDevice(device);
+      purge();
+      let requested = 0;
+      for (const hash of cleanHashes(hashes)) {
+        if (!mediaOf(id, hash) || slots.has(`${id}\n${hash}`) || slotsOf(id).length >= RELAY_OPEN_MAX) continue;
+        slots.set(`${id}\n${hash}`, { hash, requestedBy: from.id, data: null, size: 0, expiresAt: now() + RELAY_REQUEST_DAYS * DAY_MS });
+        requested++;
+      }
+      return { requested };
+    },
+    async relayList(userId, deviceId) {
+      const id = userOf(userId);
+      purge();
+      const mine = slotsOf(id);
+      return {
+        wanted: mine.filter((s) => !s.data && s.requestedBy !== deviceId).map((s) => ({ hash: s.hash, bytes: mediaOf(id, s.hash).bytes })),
+        ready: mine.filter((s) => s.data && s.requestedBy === deviceId).map((s) => {
+          const m = mediaOf(id, s.hash);
+          return { hash: s.hash, size: s.size, name: m.name, mime: m.mime, bytes: m.bytes, width: m.width, height: m.height };
+        }),
+        waiting: mine.filter((s) => !s.data && s.requestedBy === deviceId).length
+      };
+    },
+    async relayPut(userId, hash, bytes, device) {
+      const id = userOf(userId), from = normalizeDevice(device);
+      purge();
+      const slot = slots.get(`${id}\n${hash}`);
+      if (!slot) return { missing: true };
+      if (slot.data) return { stored: false };
+      checkRelayFile(hash, bytes, mediaOf(id, hash).bytes);
+      const total = (await relayUsage(id)) + bytes.length;
+      if (total > relayQuotaBytes) throw relayFull(total, relayQuotaBytes);
+      Object.assign(slot, { data: Buffer.from(bytes), size: bytes.length, uploadedBy: from.id, expiresAt: now() + RELAY_SLOT_DAYS * DAY_MS });
+      return { stored: true };
+    },
+    async relayRead(userId, hash) {
+      purge();
+      return slots.get(`${userOf(userId)}\n${hash}`)?.data || null;
+    },
+    async relayRemove(userId, hash) {
+      return slots.delete(`${userOf(userId)}\n${hash}`);
     },
     async list(userId) {
       const id = userOf(userId);
@@ -296,7 +379,12 @@ function createObjectBlobs(storage) {
   };
 }
 
-function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseBlobs(pool), mediaQuotaBytes, mediaMaxItems = MEDIA_MAX_ITEMS } = {}) {
+function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseBlobs(pool), mediaQuotaBytes, mediaMaxItems = MEDIA_MAX_ITEMS, relayQuotaBytes = RELAY_QUOTA_BYTES, now = Date.now } = {}) {
+  const at = (addMs = 0) => new Date(now() + addMs);
+  // Expired slots of every account are removed. The index makes this a small query.
+  const purgeRelay = (db) => db.query("DELETE FROM journal_relay_slots WHERE expires_at <= $1", [at()]);
+  const relayUsageWith = async (db, id) =>
+    Number((await db.query("SELECT COALESCE(SUM(size),0) AS total FROM journal_relay_slots WHERE user_id=$1", [id])).rows[0].total);
   // Copies that were stored before object storage was configured stay readable.
   const olderBlobs = blobs.kind === "database" ? null : createDatabaseBlobs(pool);
   const mediaQuota = mediaQuotaBytes || (blobs.kind === "object" ? MEDIA_QUOTA_BYTES : MEDIA_QUOTA_DB_BYTES);
@@ -398,6 +486,73 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
         "DELETE FROM journal_media_holders WHERE user_id=$1 AND hash=$2 AND device_id=$3", [userOf(userId), String(hash), String(deviceId)]);
       return rowCount > 0;
     },
+    async relayUsage(userId) {
+      await purgeRelay(pool);
+      return relayUsageWith(pool, userOf(userId));
+    },
+    relayQuota: relayQuotaBytes,
+    async relayRequest(userId, hashes, device) {
+      const id = userOf(userId), from = normalizeDevice(device), wanted = cleanHashes(hashes);
+      if (!wanted.length) return { requested: 0 };
+      return transaction(async (db) => {
+        await db.query("SELECT pg_advisory_xact_lock($1, $2)", [MEDIA_LOCK, id]);
+        await purgeRelay(db);
+        const open = Number((await db.query("SELECT COUNT(*) AS n FROM journal_relay_slots WHERE user_id=$1", [id])).rows[0].n);
+        // Only photos of this account get a slot. The limit keeps the list small.
+        const { rowCount } = await db.query(`
+          INSERT INTO journal_relay_slots (user_id, hash, requested_by, requested_at, expires_at)
+          SELECT m.user_id, m.hash, $3, $4, $5 FROM journal_media m
+          WHERE m.user_id=$1 AND m.hash = ANY($2::text[])
+          ORDER BY m.hash LIMIT $6
+          ON CONFLICT (user_id, hash) DO NOTHING`,
+          [id, wanted, from.id, at(), at(RELAY_REQUEST_DAYS * DAY_MS), Math.max(0, RELAY_OPEN_MAX - open)]);
+        return { requested: rowCount };
+      });
+    },
+    async relayList(userId, deviceId) {
+      const id = userOf(userId);
+      await purgeRelay(pool);
+      // The bytes are never selected here.
+      const { rows } = await pool.query(`
+        SELECT s.hash, s.requested_by, s.size, (s.data IS NOT NULL) AS filled, m.name, m.mime, m.bytes, m.width, m.height
+        FROM journal_relay_slots s JOIN journal_media m ON m.user_id=s.user_id AND m.hash=s.hash
+        WHERE s.user_id=$1 ORDER BY s.requested_at, s.hash`, [id]);
+      return {
+        wanted: rows.filter((r) => !r.filled && r.requested_by !== deviceId).map((r) => ({ hash: r.hash, bytes: Number(r.bytes) })),
+        ready: rows.filter((r) => r.filled && r.requested_by === deviceId).map((r) =>
+          ({ hash: r.hash, size: Number(r.size), name: r.name, mime: r.mime, bytes: Number(r.bytes), width: r.width ?? null, height: r.height ?? null })),
+        waiting: rows.filter((r) => !r.filled && r.requested_by === deviceId).length
+      };
+    },
+    async relayPut(userId, hash, bytes, device) {
+      const id = userOf(userId), from = normalizeDevice(device);
+      return transaction(async (db) => {
+        await db.query("SELECT pg_advisory_xact_lock($1, $2)", [MEDIA_LOCK, id]);
+        await purgeRelay(db);
+        const slot = (await db.query(`
+          SELECT (s.data IS NOT NULL) AS filled, m.bytes FROM journal_relay_slots s
+          JOIN journal_media m ON m.user_id=s.user_id AND m.hash=s.hash
+          WHERE s.user_id=$1 AND s.hash=$2 FOR UPDATE OF s`, [id, String(hash)])).rows[0];
+        if (!slot) return { missing: true };
+        if (slot.filled) return { stored: false };
+        checkRelayFile(String(hash), bytes, slot.bytes);
+        const total = (await relayUsageWith(db, id)) + bytes.length;
+        if (total > relayQuotaBytes) throw relayFull(total, relayQuotaBytes);
+        await db.query(
+          "UPDATE journal_relay_slots SET data=$3, size=$4, uploaded_by=$5, uploaded_at=$6, expires_at=$7 WHERE user_id=$1 AND hash=$2",
+          [id, String(hash), bytes, bytes.length, from.id, at(), at(RELAY_SLOT_DAYS * DAY_MS)]);
+        return { stored: true };
+      });
+    },
+    async relayRead(userId, hash) {
+      const { rows } = await pool.query(
+        "SELECT data FROM journal_relay_slots WHERE user_id=$1 AND hash=$2 AND expires_at > $3", [userOf(userId), String(hash), at()]);
+      return rows[0]?.data || null;
+    },
+    async relayRemove(userId, hash) {
+      const { rowCount } = await pool.query("DELETE FROM journal_relay_slots WHERE user_id=$1 AND hash=$2", [userOf(userId), String(hash)]);
+      return rowCount > 0;
+    },
     async list(userId) {
       const { rows } = await pool.query(
         "SELECT slug, frontmatter, hash FROM journal_notes WHERE user_id=$1 AND deleted_at IS NULL ORDER BY slug", [userOf(userId)]);
@@ -476,6 +631,7 @@ function createPgStore(pool, { quotaBytes = QUOTA_BYTES, blobs = createDatabaseB
 
 module.exports = {
   SCHEMA_SQL, QUOTA_BYTES, NOTE_MAX_BYTES, SYNC_TARGETS, DEFAULT_SYNC_TARGET, DAY_RE, NOTEBOOK_RE,
+  RELAY_FILE_MAX_BYTES, RELAY_QUOTA_BYTES, RELAY_OPEN_MAX, RELAY_REQUEST_DAYS, RELAY_SLOT_DAYS,
   LOWRES_MAX_BYTES, MEDIA_MAX_ITEMS, MEDIA_QUOTA_BYTES, MEDIA_QUOTA_DB_BYTES, HASH_RE, DEVICE_RE,
   isCloudSlug, hashOf, normalizeNote, normalizeMedia, createMemoryStore, createPgStore, createObjectBlobs
 };

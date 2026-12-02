@@ -199,6 +199,56 @@ module.exports = function mount(app, ctx = {}) {
     res.json({ media, usage: await mediaUsage(userId) });
   }, { write: true }));
 
+  // The relay. A device asks for the full file of a photo. A device that holds
+  // the file sends it. The server keeps the bytes until the pickup, 7 days at most.
+  const relayUpload = multer({
+    storage: multer.memoryStorage(), limits: { fileSize: cloud.RELAY_FILE_MAX_BYTES, files: 1, fields: 4, fieldSize: 1024, parts: 6 }
+  }).single("file");
+  const readRelayForm = (req, res) => new Promise((resolve, reject) => relayUpload(req, res, (error) => {
+    if (!error) return resolve();
+    const tooLarge = error.code === "LIMIT_FILE_SIZE";
+    reject(Object.assign(new Error(tooLarge ? "The file is larger than 25 MB. Use Export all to move it" : "The file form is not valid"),
+      { statusCode: tooLarge ? 413 : 400, code: tooLarge ? "relay_too_large" : undefined }));
+  }));
+  const deviceOf = (value) => {
+    if (!cloud.DEVICE_RE.test(String(value || ""))) throw Object.assign(new Error("A device id is required"), { statusCode: 400 });
+    return String(value);
+  };
+
+  app.get(`${PREFIX}/relay`, route(async (req, res, userId) => {
+    const list = await store.relayList(userId, deviceOf(req.query.device));
+    res.json({ ...list, usage: { bytes: await store.relayUsage(userId), quota: store.relayQuota }, fileMaxBytes: cloud.RELAY_FILE_MAX_BYTES });
+  }));
+
+  app.post(`${PREFIX}/relay/requests`, route(async (req, res, userId) => {
+    const b = req.body || {};
+    res.json(await store.relayRequest(userId, b.hashes, { id: deviceOf(b.deviceId), label: "" }));
+  }, { write: true }));
+
+  app.put(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
+    const hash = hashOf(req);
+    await readRelayForm(req, res);
+    const out = await store.relayPut(userId, hash, req.file?.buffer || null, { id: deviceOf(req.body?.deviceId), label: "" });
+    if (out.missing) return res.status(404).json({ error: "No device asked for this photo" });
+    res.json(out);
+  }, { write: true }));
+
+  // The bytes are sent as a download, never as a page or a picture.
+  app.get(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
+    const bytes = await store.relayRead(userId, hashOf(req));
+    if (!bytes) return res.status(404).json({ error: "not found" });
+    res.set({
+      "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Disposition": "attachment"
+    });
+    res.send(bytes);
+  }));
+
+  app.delete(`${PREFIX}/relay/:hash`, route(async (req, res, userId) => {
+    if (!(await store.relayRemove(userId, hashOf(req)))) return res.status(404).json({ error: "not found" });
+    res.json({ ok: true });
+  }, { write: true }));
+
   app.delete(`${PREFIX}/media/:hash/holders/:device`, route(async (req, res, userId) => {
     if (!cloud.DEVICE_RE.test(String(req.params.device || ""))) return res.status(400).json({ error: "A device id is required" });
     if (!(await store.removeHolder(userId, hashOf(req), req.params.device))) return res.status(404).json({ error: "not found" });

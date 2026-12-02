@@ -1,6 +1,7 @@
 // One contract for both DCC Cloud journal stores (memory and Postgres).
 "use strict";
 const { Buffer } = require("node:buffer");
+const crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 
 const DAY = "journal/2026/2026-12-02";
@@ -184,6 +185,88 @@ async function storeContract(t, makeStore) {
     assert.equal(await few.getMedia(3, "2".repeat(64)), null);
     // The limit does not stop a change to a photo that the account already has.
     assert.equal((await few.putMedia(3, empty, jpeg(10), LAPTOP)).holders.length, 2);
+  });
+
+  await t.test("relay: one device asks, a holder sends, the first device picks up", async () => {
+    let clock = Date.parse("2026-12-02T12:00:00Z");
+    const relay = makeStore({ now: () => clock, relayQuotaBytes: 5000 });
+    const file = Buffer.from("the full-resolution bytes of one photo");
+    const hash = crypto.createHash("sha256").update(file).digest("hex");
+    const other = Buffer.from("a second photo, with different bytes");
+    const otherHash = crypto.createHash("sha256").update(other).digest("hex");
+    const USER = 3;
+    await relay.putMedia(USER, { hash, name: "full.jpg", mime: "image/jpeg", bytes: file.length, width: 40, height: 30 }, jpeg(20), PHONE);
+    await relay.putMedia(USER, { hash: otherHash, name: "other.jpg", mime: "image/jpeg", bytes: other.length }, jpeg(20), PHONE);
+
+    // Only photos of the account get a slot. A second request changes nothing.
+    assert.deepEqual(await relay.relayRequest(USER, [hash, "0".repeat(64), "not-a-hash"], LAPTOP), { requested: 1 });
+    assert.deepEqual(await relay.relayRequest(USER, [hash], LAPTOP), { requested: 0 });
+    const phone = await relay.relayList(USER, PHONE.id);
+    assert.deepEqual(phone.wanted, [{ hash, bytes: file.length }]);
+    assert.deepEqual(phone.ready, []);
+    const laptop = await relay.relayList(USER, LAPTOP.id);
+    assert.deepEqual([laptop.wanted, laptop.ready, laptop.waiting], [[], [], 1]);
+    assert.equal(await relay.relayRead(USER, hash), null, "no bytes before the upload");
+
+    // The server checks the bytes: wrong content, wrong size, and no request are refused.
+    await assert.rejects(relay.relayPut(USER, hash, Buffer.from("x".repeat(file.length)), PHONE), (e) => e.statusCode === 400 && e.code === "hash_mismatch");
+    await assert.rejects(relay.relayPut(USER, hash, other, PHONE), (e) => e.code === "hash_mismatch");
+    await assert.rejects(relay.relayPut(USER, hash, Buffer.alloc(0), PHONE), (e) => e.statusCode === 400);
+    assert.deepEqual(await relay.relayPut(USER, otherHash, other, PHONE), { missing: true });
+    assert.equal(await relay.relayUsage(USER), 0);
+
+    assert.deepEqual(await relay.relayPut(USER, hash, file, PHONE), { stored: true });
+    assert.deepEqual(await relay.relayPut(USER, hash, file, PHONE), { stored: false }, "a second upload changes nothing");
+    assert.equal(await relay.relayUsage(USER), file.length);
+    const ready = (await relay.relayList(USER, LAPTOP.id)).ready;
+    assert.deepEqual(ready, [{ hash, size: file.length, name: "full.jpg", mime: "image/jpeg", bytes: file.length, width: 40, height: 30 }]);
+    assert.deepEqual((await relay.relayList(USER, PHONE.id)).wanted, []);
+    assert.deepEqual(await relay.relayRead(USER, hash), file);
+
+    // A second account cannot see, read, fill, or remove the slot.
+    assert.deepEqual(await relay.relayList(1, LAPTOP.id), { wanted: [], ready: [], waiting: 0 });
+    assert.equal(await relay.relayRead(1, hash), null);
+    assert.deepEqual(await relay.relayRequest(1, [hash], LAPTOP), { requested: 0 });
+    assert.deepEqual(await relay.relayPut(1, hash, file, PHONE), { missing: true });
+    assert.equal(await relay.relayRemove(1, hash), false);
+    assert.deepEqual(await relay.relayRead(USER, hash), file);
+
+    // Pickup removes the bytes at once.
+    assert.equal(await relay.relayRemove(USER, hash), true);
+    assert.equal(await relay.relayRead(USER, hash), null);
+    assert.equal(await relay.relayUsage(USER), 0);
+    assert.equal(await relay.relayRemove(USER, hash), false);
+
+    // Bytes that nobody picks up are removed after 7 days. A request ends after 30 days.
+    await relay.relayRequest(USER, [hash, otherHash], LAPTOP);
+    await relay.relayPut(USER, hash, file, PHONE);
+    clock += 6 * 24 * 60 * 60 * 1000;
+    assert.deepEqual(await relay.relayRead(USER, hash), file);
+    clock += 2 * 24 * 60 * 60 * 1000;
+    assert.equal(await relay.relayRead(USER, hash), null);
+    assert.equal(await relay.relayUsage(USER), 0);
+    assert.equal((await relay.relayList(USER, LAPTOP.id)).waiting, 1, "the open request is still there");
+    clock += 23 * 24 * 60 * 60 * 1000;
+    assert.equal((await relay.relayList(USER, LAPTOP.id)).waiting, 0);
+  });
+
+  await t.test("relay: the account quota limits the bytes that wait for pickup", async () => {
+    const relay = makeStore({ relayQuotaBytes: 60 });
+    const files = ["first", "second"].map((word) => Buffer.from(word.repeat(8)));
+    const hashes = files.map((file) => crypto.createHash("sha256").update(file).digest("hex"));
+    for (const [i, file] of files.entries())
+      await relay.putMedia(3, { hash: hashes[i], name: i + ".jpg", mime: "image/jpeg", bytes: file.length }, null, PHONE);
+    await relay.relayRequest(3, hashes, LAPTOP);
+    const before = await relay.relayUsage(3);
+    assert.deepEqual(await relay.relayPut(3, hashes[0], files[0], PHONE), { stored: true });
+    await assert.rejects(relay.relayPut(3, hashes[1], files[1], PHONE), (e) => e.statusCode === 413 && e.code === "relay_quota");
+    assert.equal(await relay.relayUsage(3), before + files[0].length);
+    // After the pickup there is space for the next file.
+    await relay.relayRemove(3, hashes[0]);
+    assert.deepEqual(await relay.relayPut(3, hashes[1], files[1], PHONE), { stored: true });
+    await relay.relayRemove(3, hashes[1]);
+    for (const bad of [{ id: "x" }, null])
+      await assert.rejects(relay.relayRequest(3, hashes, bad), (e) => e.statusCode === 400);
   });
 }
 

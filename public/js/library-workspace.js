@@ -253,6 +253,31 @@
       throw new Error("Account changed. Reopen Library before syncing");
     }
   }
+  // The relay moves full photo files between this account's devices. This runs
+  // when the Library opens and then one time each minute while it is in view.
+  let relaying = null;
+  async function relayTick() {
+    if (!media || target.id !== "cloud" || !targetVerified || blocked || !navigator.onLine || relaying) return relaying;
+    relaying = (async () => {
+      try {
+        await checkAccount();
+        const out = await media.relay();
+        if (out.received) {
+          // This adds the device to the holders list of each new file.
+          await syncMedia();
+          DCC.toast(`${out.received} full ${out.received === 1 ? "photo file is" : "photo files are"} now on this device`);
+        }
+        return out;
+      } catch {
+        return null;
+      }
+    })();
+    try {
+      return await relaying;
+    } finally {
+      relaying = null;
+    }
+  }
   let mediaFullUntil = 0;
   async function syncMedia() {
     if (!media || target.id !== "cloud" || Date.now() < mediaFullUntil) return;
@@ -1090,6 +1115,26 @@
           if (one.length) lines.push(JournalMedia.safetyLine(one.length, one.every((m) => media.has(m.hash))));
           if (away) lines.push(`${away} ${away === 1 ? "photo shows" : "photos show"} as a reduced copy here. The full file is on a different device`);
           if (lines.length) photoFact.append(make("small", "lr-storage-usage", lines.join(". ")));
+          const missing = cloud.media.filter((m) => !media.has(m.hash) && m.holders.length).map((m) => m.hash);
+          if (missing.length) {
+            // The offer to add a holder: this device asks for the full files.
+            const get = make("button", "lr-button", missing.length === 1 ? "Get the full file on this device" : `Get the ${missing.length} full files on this device`);
+            get.type = "button";
+            get.onclick = async () => {
+              get.disabled = true;
+              try {
+                const out = await media.want(missing);
+                say(out.requested
+                  ? `Asked for ${out.requested} full ${out.requested === 1 ? "file" : "files"}. Open the Library on the device that has them. They come here after that`
+                  : "These files are asked for. Open the Library on the device that has them");
+                relayTick();
+              } catch (error) {
+                get.disabled = false;
+                say(error.message || "Could not ask for the files");
+              }
+            };
+            photoFact.append(get);
+          }
         }).catch(() => {});
       else if (target.id === "device" && mine.count)
         photoFact.append(make("small", "lr-storage-usage", "These photos are on this device only. Export all to make a backup"));
@@ -1242,6 +1287,7 @@
       });
       await resolveTarget(me);
       await refresh();
+      relayTick();
       localLabel = "Local Library ready";
       remoteLabel = !target.remote ? copy.deviceOnly : navigator.onLine ? copy.connected(target.noun) : "Offline";
       const params = new URL(location.href).searchParams;
@@ -1301,6 +1347,9 @@
     scheduleSync(500);
     warmTimer = setTimeout(warmJournals, 5000);
   });
+  setInterval(() => {
+    if (document.visibilityState === "visible") relayTick();
+  }, 60000);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) flush();
     else scheduleSync(1000);

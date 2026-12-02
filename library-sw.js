@@ -2,7 +2,7 @@
 /* global self, caches, Response */
 // Library shell cache. Private journal bodies, API responses, and media never
 // enter Cache Storage: only the static files the Library needs to open offline.
-const CACHE = "dcc-library-shell-v3";
+const CACHE = "dcc-library-shell-v4";
 const SHELL = [
   "/library", "/public/library.webmanifest",
   "/public/css/tokens.css", "/public/css/dashboard.css", "/public/css/core-ui.css",
