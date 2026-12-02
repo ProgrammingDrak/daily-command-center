@@ -1140,7 +1140,27 @@ function buildListView(){
     try{await DCC.openDayJournal(viewDate);}
     finally{journalButton.disabled=false;}
   });
-  workListHeader.appendChild(journalButton);
+  // The other half of the pair: the same day's sketchbook, full screen.
+  const sketchButton=document.createElement("button");
+  sketchButton.type="button";
+  sketchButton.className="it-list-ctrl-btn";
+  if(toolbar&&window.JournalSurface?.sketchIcon){
+    sketchButton.classList.add("it-list-ctrl-icon");
+    sketchButton.title="Sketchbook (full screen)";
+    sketchButton.setAttribute("aria-label","Sketchbook");
+    sketchButton.innerHTML=JournalSurface.sketchIcon(14);
+  }else sketchButton.textContent="Sketchbook";
+  sketchButton.addEventListener("click",async()=>{
+    sketchButton.disabled=true;
+    try{await DCC.openDaySketchbook(viewDate);}
+    finally{sketchButton.disabled=false;}
+  });
+  const dayBook=document.createElement("span");
+  dayBook.className="it-daybook";
+  dayBook.setAttribute("role","group");
+  dayBook.setAttribute("aria-label","Day journal");
+  dayBook.append(journalButton,sketchButton);
+  workListHeader.appendChild(dayBook);
   if (DCC.ItineraryShare) {
     const shareButton = document.createElement("button");
     shareButton.type = "button";

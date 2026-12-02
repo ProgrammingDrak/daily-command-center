@@ -717,7 +717,12 @@
     version = 0;
     savedVersion = 0;
     const label = (n) => (kind === "day" ? n.frontmatter?.date || n.slug.split("/").pop() : titleOf(n));
-    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(kind === "notebook" ? titleOf(record) : text.book)}</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>${esc(text.book)}</h2><p class="lr-sub">${esc(text.note)}</p>${kind === "day" ? '<button class="lr-button" data-today>Open today</button>' : kind === "notebook" ? '<button class="lr-button" data-new-notebook>+ Notebook</button>' : ""}<div class="lr-month">${esc(text.list)}</div>${siblings.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === slug}">${esc(label(n))}${n.dirty && target.remote ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor"><select class="lr-mobile-date" aria-label="${esc(text.book)}">${siblings.map((n) => `<option value="${esc(n.slug)}" ${n.slug === slug ? "selected" : ""}>${esc(label(n))}</option>`).join("")}</select><div class="lr-editor-head"><div><div class="lr-eyebrow">${esc(text.eyebrow)}</div><h2 data-entry-title>${esc(headingOf(record))}</h2><div class="lr-caption" data-status></div></div><div class="lr-actions"><button class="lr-button" data-save>Save</button>${target.attach ? `<button class="lr-button" data-attach>${target.attach === "device" ? "Add photo" : "Attach"}</button>` : ""}${kind === "notebook" ? '<button class="lr-button" data-rename>Rename</button>' : ""}<button class="lr-button" data-export-entry>Export</button><button class="lr-button danger" data-delete-entry>Delete</button>${kind === "day" ? '<button class="lr-button lr-today-mobile" data-new-day>Today</button>' : ""}</div></div><div data-format class="lr-actions"></div><div data-cover class="memory-story-cover"></div><div data-text class="memory-inline-story"></div><input data-file type="file" hidden></section></div>`;
+    // A day journal has no title block: its date picker names the day and
+    // switches between days. Notebooks and task journals keep their title.
+    const isDay = kind === "day";
+    const entryPicker = isDay ? "" : `<select class="lr-mobile-date" aria-label="${esc(text.book)}">${siblings.map((n) => `<option value="${esc(n.slug)}" ${n.slug === slug ? "selected" : ""}>${esc(label(n))}</option>`).join("")}</select>`;
+    const titleBlock = isDay ? "" : `<div><div class="lr-eyebrow">${esc(text.eyebrow)}</div><h2 data-entry-title>${esc(headingOf(record))}</h2><div class="lr-caption" data-status></div></div>`;
+    root.innerHTML = `<nav class="lr-breadcrumb"><button data-library>Library</button><span>/ ${esc(kind === "notebook" ? titleOf(record) : text.book)}</span></nav><div data-conflict></div><div class="lr-workspace"><aside class="lr-outline"><h2>${esc(text.book)}</h2><p class="lr-sub">${esc(text.note)}</p>${kind === "day" ? '<button class="lr-button" data-today>Open today</button>' : kind === "notebook" ? '<button class="lr-button" data-new-notebook>+ Notebook</button>' : ""}<div class="lr-month">${esc(text.list)}</div>${siblings.map((n) => `<button class="lr-entry" data-entry="${esc(n.slug)}" aria-current="${n.slug === slug}">${esc(label(n))}${n.dirty && target.remote ? "<span>Local changes waiting</span>" : ""}</button>`).join("")}</aside><section class="lr-editor">${entryPicker}<div class="lr-editor-head">${titleBlock}${kind === "day" ? '<div class="lr-daynav" data-daynav role="group" aria-label="Go to a day"><button class="lr-button lr-today-mobile" data-new-day>Today</button></div>' : ""}</div><div data-cover class="memory-story-cover"></div><div class="lr-tools" role="toolbar" aria-label="Writing tools"><span data-format class="lr-format"></span>${target.attach ? `<span class="lr-tool-sep" aria-hidden="true"></span><button type="button" data-attach>${target.attach === "device" ? "Add photo" : "Attach"}</button>` : ""}</div><div data-text class="memory-inline-story"></div><div class="lr-editor-foot"><button class="lr-button primary" data-save>Save</button>${kind === "notebook" ? '<button class="lr-button" data-rename>Rename</button>' : ""}<button class="lr-button" data-export-entry>Export</button>${isDay ? '<span class="lr-caption lr-foot-status" data-status></span>' : ""}<button class="lr-button danger" data-delete-entry>Delete</button></div><input data-file type="file" hidden></section></div>`;
     const upload = async (file) => {
       if (attaching) throw new Error("Wait for the current attachment");
       attaching = true;
@@ -742,6 +747,7 @@
       format: root.querySelector("[data-format]"),
       body: record.body,
       label: kind === "notebook" ? "Notebook text" : kind === "task" ? "Task journal text" : "Journal text",
+      placeholder: kind === "notebook" ? "Write in this notebook…" : "Write your journal entry…",
       onChange: changed,
       upload: target.attach ? upload : undefined,
       onUploadError: notify,
@@ -753,19 +759,23 @@
       const dateControl = document.createElement("input");
       dateControl.type = "date";
       dateControl.className = "lr-date-input";
-      dateControl.setAttribute("aria-label", "Open journal date");
+      dateControl.setAttribute("aria-label", "Journal day");
+      dateControl.title = "Pick a day to open its journal";
       dateControl.value = record.frontmatter?.date || today();
       dateControl.onchange = () => {
         if (/^\d{4}-\d{2}-\d{2}$/.test(dateControl.value)) createDay(dateControl.value).catch(notify);
       };
-      root.querySelector("[data-format]").prepend(dateControl);
+      root.querySelector("[data-daynav]").prepend(dateControl);
+      // The day's sketchbook button sits in the same row as its date picker.
+      const sketchbook = root.querySelector(".lr-editor > .journal-notebook");
+      if (sketchbook) root.querySelector("[data-daynav]").append(sketchbook);
     }
-    root.querySelector("[data-collapse]")?.click();
     root.querySelector("[data-library]").onclick = () => shelf().catch(notify);
     root
       .querySelectorAll("[data-entry]")
       .forEach((b) => (b.onclick = () => openEntry(b.dataset.entry, kind).catch(notify)));
-    root.querySelector(".lr-mobile-date").onchange = (e) => openEntry(e.target.value, kind).catch(notify);
+    const picker = root.querySelector(".lr-mobile-date");
+    if (picker) picker.onchange = (e) => openEntry(e.target.value, kind).catch(notify);
     for (const selector of ["[data-today]", "[data-new-day]"])
       if (root.querySelector(selector)) root.querySelector(selector).onclick = () => createDay(today()).catch(notify);
     if (root.querySelector("[data-new-notebook]"))

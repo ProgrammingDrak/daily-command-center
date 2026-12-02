@@ -311,6 +311,10 @@
   }
 }
 
+/* In a journal: one "Open sketchbook" button, nothing else. */
+.journal-sketchbook.jsk-launcher:not(.is-fullscreen) .jsk-menu > :not([data-expand]) { display: none; }
+.journal-sketchbook.jsk-launcher .jsk-fullscreen-button { min-height: 40px; padding: 8px 14px; }
+.journal-sketchbook .jsk-expand-count { color: var(--ink-muted); font-weight: 500; }
 .journal-sketchbook .jsk-fullscreen-button {
   border-color: var(--brand);
   color: var(--ink-strong, var(--ink));
@@ -457,6 +461,7 @@
   padding: 4px 14px;
   font-weight: 600;
 }
+.journal-sketchbook .jsk-fsbar .jsk-close { margin-left: 4px; }
 .journal-sketchbook.is-fullscreen.tools-hidden .jsk-fs-float {
   display: flex;
   gap: 6px;

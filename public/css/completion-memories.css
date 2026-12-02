@@ -191,6 +191,8 @@ a[href^="#dcc-card-"] { display: inline-block; }
   object-fit: cover;
   mask-image: linear-gradient(to bottom, #000 52%, transparent 100%);
 }
+/* The sketchbook's picture shows the top of its page, not the middle. */
+.memory-sketch-tile img { object-position: top; }
 .memory-story-cover .memory-photo-overlay { inset-inline-end: auto; max-width: calc(100% - 16px); }
 .memory-story-cover .memory-tile { position: relative; }
 .memory-photo-overlay {

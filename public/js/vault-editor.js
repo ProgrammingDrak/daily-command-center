@@ -135,9 +135,10 @@
   }
 
   // ── Edit ──
-  function openEdit(node) {
+  // `sketch` opens a journal straight into its full-screen sketchbook.
+  function openEdit(node, { sketch = false } = {}) {
     const fm = Object.assign({}, node.frontmatter || {});
-    buildForm({ mode: "edit", type: fm.type || "note", slug: node.slug, hash: node.hash, frontmatter: fm, body: node.body || "" });
+    buildForm({ mode: "edit", type: fm.type || "note", slug: node.slug, hash: node.hash, frontmatter: fm, body: node.body || "", sketch });
   }
 
   // ── The form ──
@@ -251,6 +252,8 @@
       // Autosave while writing and on minimize (JournalSurface.AUTOSAVE). It
       // keeps the editor open and never shows a pop-up.
       save: () => save({ quiet: true }),
+      // Full screen offers Journal (back here) and Close (saves, closes this).
+      onSketchClose: close,
       // Pages can be sent once the note exists. A move saves this note right
       // after, so the moved pages do not stay here too.
       pageTransfer: state.slug ? window.JournalSurface.vaultPages({
@@ -261,6 +264,8 @@
     if (entry) {
       state.clearDayStory = entry.destroy;
       state.readJournal = entry.read;
+      // Once per open: minimizing lands on this journal, not back in full screen.
+      if (state.sketch) { state.sketch = false; entry.openSketchbook(); }
     }
     let dayRequest = 0;
     const loadPhotos = async () => {
