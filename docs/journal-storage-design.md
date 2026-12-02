@@ -53,6 +53,32 @@ Rules:
 - DCC Cloud keeps large files in object storage, not in database rows (on
   Supabase Pro, database disk costs about 6× more per GB than file storage).
 
+### Build status: local vault and sync target
+
+Built:
+
+- Each signed-in account has a Library. The local vault is IndexedDB version 2
+  (`JournalDrafts`). Version 2 adds a `meta` store only; version 1 records are
+  not changed.
+- Sync targets are in `public/js/journal-targets.js`: `vault` (owner, fixed),
+  `cloud` (DCC Cloud), `device` (no second copy).
+- DCC Cloud is `journal-vault-store.js` plus `routes/journal-vault.js`
+  (`/api/journal-vault/*`). Text and drawings only. Quota: 250 MB per account,
+  4 MB per journal. It never reads or writes the personal vault.
+- The Storage dialog in the Library shows the target, the cloud usage, the
+  browser storage protection, and "Export all (.zip)".
+- A delete in device-only mode is remembered on the device. It is sent to the
+  target when sync is turned on again.
+
+Not built yet:
+
+- Task journals of accounts without the vault stay in
+  `completion_memories.reflection`. Their move into the local vault needs a
+  dry-run migration, and is a separate change.
+- Media and attachments for DCC Cloud and device-only accounts (next section).
+- OPFS for large files, the relay, and "own GitHub repo" as a target.
+- Sending pages between journals in device-only mode.
+
 ## Phase 2: full resolution stays local; the cloud keeps a reduced copy
 
 This extends the Mycelium media manifest (`docs/media-manifest-spec.md` in the

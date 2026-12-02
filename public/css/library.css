@@ -726,3 +726,93 @@
 .lr-dialog .lr-dialog-error {
   color: var(--danger);
 }
+
+/* Storage dialog: where journals are kept, the sync target, and the export. */
+.lr-storage {
+  width: min(480px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+.lr-storage-facts {
+  margin: 0 0 18px;
+  font-size: 12px;
+}
+.lr-storage-facts div {
+  display: flex;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.lr-storage-facts dt {
+  flex: 0 0 118px;
+  color: var(--ink-muted);
+}
+.lr-storage-facts dd {
+  margin: 0;
+  flex: 1;
+  line-height: 1.6;
+}
+.lr-storage-facts dd .lr-button {
+  margin-top: 6px;
+}
+.lr-storage-targets {
+  border: 0;
+  padding: 0;
+  margin: 0 0 14px;
+}
+.lr-storage-targets legend {
+  font-size: 12px;
+  color: var(--ink-muted);
+  margin-bottom: 8px;
+}
+.lr-dialog .lr-storage-option {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  min-height: 44px;
+  padding: 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lr-dialog .lr-storage-option:has(input:checked) {
+  border-color: var(--accent, #7aa2f7);
+}
+.lr-dialog .lr-storage-option:has(input:disabled) {
+  cursor: default;
+  opacity: 0.72;
+}
+.lr-dialog .lr-storage-option input {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  padding: 0;
+  flex: 0 0 auto;
+}
+.lr-storage-option strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+}
+.lr-storage-option small {
+  display: block;
+  color: var(--ink-muted);
+  line-height: 1.6;
+  margin-top: 2px;
+}
+.lr-dialog .lr-storage-message:empty {
+  display: none;
+}
+[data-sync][hidden] {
+  display: none;
+}
+@media (max-width: 640px) {
+  .lr-notice {
+    flex-wrap: wrap;
+  }
+}
+[data-device-note] .lr-notice {
+  margin-top: 18px;
+}

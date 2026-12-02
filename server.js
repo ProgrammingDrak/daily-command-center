@@ -1073,6 +1073,7 @@ require("./routes/dcc")(app, ctx);
 require("./routes/evaluation")(app, ctx);
 require("./routes/schedule-settings")(app, ctx);
 require("./routes/journal-preferences")(app, ctx);
+require("./routes/journal-vault")(app, ctx);
 require("./routes/meeting")(app, ctx);
 require("./routes/meeting-dashboard")(app, ctx);
 require("./routes/meeting-audio")(app, ctx);
@@ -1246,7 +1247,9 @@ app.get("/pet/:shareSlug", (req, res) => { res.sendFile(path.join(PROJECT_DIR, "
 // must not become a shared authenticated surface by accident. The retired
 // Mycelium Ink addresses send old bookmarks to the Library.
 app.get(["/ink", "/ink.html", "/library/notebook"], requireAdmin, (_req, res) => { res.redirect(302, "/library"); });
-app.get(["/library", "/library.html"], requireAdmin, (_req, res) => { res.sendFile(path.join(PROJECT_DIR, "library.html")); });
+// Every signed-in account has a Library. The owner syncs to the personal vault;
+// other accounts sync to DCC Cloud or keep journals on the device only.
+app.get(["/library", "/library.html"], (_req, res) => { res.sendFile(path.join(PROJECT_DIR, "library.html")); });
 // Keep existing authentication and account binding ahead of the launch redirect.
 app.get(["/glasses", "/glasses.html"], require("./lib/glasses-launch"));
 app.get(["/", "/index.html"], require("./lib/glasses-shell")(PROJECT_DIR));

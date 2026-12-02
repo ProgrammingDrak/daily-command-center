@@ -11,16 +11,22 @@
     // Encode the complete owner, avoiding collisions between account namespaces.
     const name = "dcc-library-journals-" + encodeURIComponent(String(owner));
     const database = new Promise((resolve, reject) => {
-      const request = indexedDB.open(name, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore("records", { keyPath: "slug" });
+      // Version 2 adds the "meta" store only. Version 1 journal records are not
+      // changed, moved, or deleted by the upgrade.
+      const request = indexedDB.open(name, 2);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains("records")) db.createObjectStore("records", { keyPath: "slug" });
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    async function transaction(mode, operation) {
+    async function transaction(mode, operation, storeName = "records") {
       const db = await database;
       return new Promise((resolve, reject) => {
-        const tx = db.transaction("records", mode),
-          store = tx.objectStore("records");
+        const tx = db.transaction(storeName, mode),
+          store = tx.objectStore(storeName);
         let result;
         tx.oncomplete = () => resolve(result);
         tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local journal transaction failed"));
@@ -167,7 +173,25 @@
         s.delete(slug);
         done(true);
       });
-    return { read, list, put, edit, setBase, acknowledge, cache, markConflict, resolve, remove };
+    // Small facts about this device's vault: the device id, the sync target
+    // that was last confirmed, and deletes that a remote target must still get.
+    const getMeta = (key) =>
+      transaction("readonly", (s, done) => {
+        const r = s.get(key);
+        r.onsuccess = () => done(r.result ? r.result.value : undefined);
+      }, "meta");
+    const setMeta = (key, value) =>
+      transaction("readwrite", (s, done) => {
+        s.put({ key, value });
+        done(value);
+      }, "meta");
+    async function deviceId() {
+      const known = await getMeta("deviceId");
+      if (known) return known;
+      const made = globalThis.crypto?.randomUUID?.() || `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      return setMeta("deviceId", made);
+    }
+    return { read, list, put, edit, setBase, acknowledge, cache, markConflict, resolve, remove, getMeta, setMeta, deviceId };
   }
   return { create };
 });
