@@ -914,22 +914,32 @@
 
   function renderDayStory(cover, body, photos, markdown) {
     const attachments = new Map();
-    body.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdown || "*No journal entry yet.*"));
-    for (const image of body.querySelectorAll("img")) {
-      const src = image.getAttribute("src");
-      if (!src?.startsWith("/api/vault/media/")) continue;
+    // Accounts without the vault keep photos on the device (journal-media.js).
+    // That module gives the address to show. The vault address is the default.
+    const resolve = window.DCCJournalMedia?.src;
+    // A template does not load images, so no request goes to the vault address
+    // for an account that does not use the vault.
+    const holder = document.createElement("template");
+    holder.innerHTML = window.DOMPurify.sanitize(window.marked.parse(markdown || "*No journal entry yet.*"));
+    for (const image of holder.content.querySelectorAll("img")) {
+      const original = image.getAttribute("src");
+      if (!original?.startsWith("/api/vault/media/")) continue;
+      const hash = original.split("/").pop();
+      const src = resolve ? resolve(hash) : original;
+      image.setAttribute("src", src);
       const label = image.alt || "Journal photo";
       attachments.set(src, {
-        label, src,
+        label, src, hash,
         open() {
           const view = dialog(label);
           const full = node("img");
-          full.src = src;
+          full.src = resolve ? resolve(hash, "full") : src;
           full.alt = label;
           view.body.append(full);
         },
       });
     }
+    body.replaceChildren(holder.content);
     const all = [...photos, ...attachments.values()];
     const byId = new Map(photos.map(photo => [photo.id, photo]));
     const urls = [];
@@ -961,7 +971,7 @@
       const photo = attachments.get(image.getAttribute("src"));
       if (photo) {
         const tile = control(photo);
-        const hash = photo.src.split("/").pop();
+        const hash = photo.hash;
         const fold = foldInlinePhoto(tile, photo.label);
         fold.dataset.journalMarkdown = `![${photo.label.replace(/[\[\]]/g, "")}](media:sha256:${hash})`;
         image.replaceWith(fold);

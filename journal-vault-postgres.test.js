@@ -40,6 +40,41 @@ test("DCC Cloud journal store on Postgres", { skip: !(process.env.DCC_ATTACHMENT
     assert.ok(rows[0].deleted_at);
   });
 
+  await t.test("media: object storage holds the copy, and older database copies stay readable", async () => {
+    const { jpeg, PHONE } = require("./scripts/journal-vault-contract.cjs");
+    const objects = new Map();
+    const storage = {
+      async put(key, bytes, mime) { objects.set(key, { bytes, mime }); },
+      async get(key) {
+        if (!objects.has(key)) throw Object.assign(new Error("Stored file is missing"), { statusCode: 404 });
+        return objects.get(key).bytes;
+      }
+    };
+    const old = { hash: "e".repeat(64), name: "old.jpg", mime: "image/jpeg", bytes: 10 };
+    await cloud.createPgStore(pool).putMedia(1, old, jpeg(120), PHONE);
+    const store = cloud.createPgStore(pool, { blobs: cloud.createObjectBlobs(storage) });
+    assert.equal(store.mediaQuota, cloud.MEDIA_QUOTA_BYTES);
+    assert.equal(cloud.createPgStore(pool).mediaQuota, cloud.MEDIA_QUOTA_DB_BYTES);
+    const fresh = { hash: "f".repeat(64), name: "new.jpg", mime: "image/jpeg", bytes: 10 };
+    await store.putMedia(1, fresh, jpeg(200), PHONE);
+    assert.deepEqual([...objects.keys()], [`journal-media/1/${fresh.hash}.jpg`]);
+    assert.equal(objects.get(`journal-media/1/${fresh.hash}.jpg`).mime, "image/jpeg");
+    assert.deepEqual(await store.readLowres(1, fresh.hash), jpeg(200));
+    assert.deepEqual(await store.readLowres(1, old.hash), jpeg(120));
+    const { rows } = await pool.query("SELECT COUNT(*)::int AS n FROM journal_media_lowres WHERE hash=$1", [fresh.hash]);
+    assert.equal(rows[0].n, 0, "the new copy is not in the database");
+  });
+
+  await t.test("media: two devices add one photo at the same time", async () => {
+    const { jpeg, PHONE, LAPTOP } = require("./scripts/journal-vault-contract.cjs");
+    const store = cloud.createPgStore(pool);
+    const photo = { hash: "9".repeat(64), name: "same.jpg", mime: "image/jpeg", bytes: 10 };
+    const before = await store.mediaUsage(2);
+    await Promise.all([store.putMedia(2, photo, jpeg(300), PHONE), store.putMedia(2, photo, jpeg(300), LAPTOP)]);
+    assert.equal(await store.mediaUsage(2), before + 300);
+    assert.equal((await store.getMedia(2, photo.hash)).holders.length, 2);
+  });
+
   await t.test("the hash is the same after Postgres reorders frontmatter keys", async () => {
     const store = cloud.createPgStore(pool);
     const slug = "journal/2026/notebooks/order-a1b2c3";

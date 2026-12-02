@@ -816,3 +816,6 @@
 [data-device-note] .lr-notice {
   margin-top: 18px;
 }
+
+/* A note under a storage fact, such as the photo safety line. */
+.lr-storage-facts dd small { display: block; margin-top: 4px; }
