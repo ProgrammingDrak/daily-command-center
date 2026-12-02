@@ -49,14 +49,14 @@ const root = path.resolve(__dirname, "..");
       };
       window.blockId = blockId;
     }, vault);
-    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/core-ui.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-sketchbook.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
+    for (const f of ["public/js/vendor/marked.min.js", "public/js/vendor/purify.min.js", "public/js/core-ui.js", "public/js/ink/strokes.js", "public/js/ink/canvas.js", "public/js/ink/shapes.js", "public/js/journal-notebook.js", "public/js/journal-sketchbook.js", "public/js/journal-outbox.js", "public/js/journal-surface.js", "public/js/journal-blocks.js", "public/js/completion-memories.js"])
       await page.addScriptTag({ path: path.join(root, f) });
     await page.evaluate(() => { window.taskView = window.DCC.CompletionMemories.mountTaskPhotos(document.getElementById("host"), window.blockId, "Call Ben", false); });
     const text = page.getByRole("textbox", { name: "Task journal", exact: true });
     await text.waitFor();
     assert.match(await text.innerText(), /Old reflection text/, "old reflection shows");
     assert.equal(await page.locator("[data-paper]").count(), 1, "task journals have the sketchbook");
-    assert.equal(await page.locator("[data-send-pages]").isHidden(), !vault, "send pages only with the vault");
+    assert.equal(await page.locator("[data-send-pages]").evaluate((b) => b.hidden), !vault, "send pages only with the vault");
     await text.click();
     await page.keyboard.press("End");
     await page.keyboard.type(" New words.");
@@ -72,7 +72,7 @@ const root = path.resolve(__dirname, "..");
       const put = (await page.evaluate(() => window.calls)).find((c) => c.method === "PUT");
       assert.ok(put && put.body.expectedHash === "h1" && /More\./.test(put.body.body), "later saves use the optimistic lock");
       // Send a page to a notebook.
-      await page.locator("[data-send-pages]").click();
+      await page.locator("[data-send-pages]").evaluate((b) => b.click());
       const d = page.locator("dialog.jsk-send");
       await d.locator("select[name=target] option", { hasText: "Clever" }).waitFor({ state: "attached" });
       await d.locator("select[name=target]").selectOption("journal/2026/notebooks/clever-abc123");

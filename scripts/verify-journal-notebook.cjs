@@ -57,6 +57,7 @@ const root = path.resolve(__dirname, "..");
       "public/js/ink/shapes.js",
       "public/js/journal-notebook.js",
       "public/js/journal-sketchbook.js",
+      "public/js/journal-outbox.js",
       "public/js/journal-surface.js",
       "public/js/completion-memories.js",
       "public/js/vault-editor.js"

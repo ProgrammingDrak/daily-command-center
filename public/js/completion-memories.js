@@ -682,37 +682,42 @@
       .then(me => me.personalVault === true)
       .catch(() => false));
   const journalRequest = (url, body) => window.JournalSurface.request(url, window.JournalSurface.json("POST", body));
+  // Task journals save through the page's writer (journal-outbox.js): the
+  // copy is kept on this device and sent in the background, so closing the
+  // task never waits and never loses the last words.
+  window.JournalOutbox?.register("task-journal", async (note, base, context) => {
+    const box = window.JournalOutbox;
+    if (!base?.slug) {
+      const made = await journalRequest("/api/vault/journal", { kind: "task", blockId: note.blockId, title: note.title, body: note.body });
+      const theirs = made.node.body || "";
+      let hash = made.node.hash;
+      if (!made.created && theirs !== note.body) {
+        // Made on another device in the meantime: never overwrite it. Our own
+        // earlier save (it landed as the page closed) is safe to continue.
+        if (!context.ours?.includes(box.digest(theirs))) throw Object.assign(new Error("conflict"), { status: 409 });
+        hash = await window.JournalSurface.putNode(made.slug, { frontmatter: made.node.frontmatter, body: note.body, message: `task journal ${made.slug}` }, hash, context);
+      }
+      return { slug: made.slug, hash, frontmatter: made.node.frontmatter };
+    }
+    const hash = await window.JournalSurface.putNode(base.slug, { frontmatter: base.frontmatter, body: note.body, message: `task journal ${base.slug}` }, base.hash, context);
+    return { ...base, hash };
+  });
   function vaultTaskStore(blockId, title, legacy) {
-    let slug = null, hash = null, frontmatter = null;
-    const nodePath = () => "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
+    const box = window.JournalOutbox, key = "task:" + blockId;
     return {
       vault: true,
-      slug: () => slug,
+      slug: () => box.base(key)?.slug || null,
+      writer: { key: () => key, kind: "task-journal", snapshot: (body) => ({ blockId, title, body }) },
       async load() {
+        await box.ready();
         const found = await journalRequest("/api/vault/journal", { kind: "task", blockId, title, peek: true });
-        if (found.node) {
-          slug = found.slug;
-          hash = found.node.hash;
-          frontmatter = found.node.frontmatter;
-          return found.node.body || "";
-        }
-        return legacy || "";
+        const server = found.node
+          ? { body: found.node.body || "", base: { slug: found.slug, hash: found.node.hash, frontmatter: found.node.frontmatter } }
+          : { body: legacy || "", base: null };
+        // A save still on its way is newer than what the server just gave.
+        return box.freshest(key, server).body;
       },
-      async save(body) {
-        if (!slug) {
-          const made = await journalRequest("/api/vault/journal", { kind: "task", blockId, title, body });
-          slug = made.slug;
-          hash = made.node.hash;
-          frontmatter = made.node.frontmatter;
-          // Made on another device in the meantime: never overwrite it.
-          if (!made.created && (made.node.body || "") !== body) throw Object.assign(new Error("conflict"), { status: 409 });
-          return;
-        }
-        const saved = await window.JournalSurface.request(nodePath(), window.JournalSurface.json("PUT", {
-          frontmatter, body, expectedHash: hash, message: `task journal ${slug}`,
-        }));
-        hash = saved.hash;
-      },
+      save: (body) => box.put(key, "task-journal", { blockId, title, body }).sent,
     };
   }
   function databaseTaskStore(getRow) {
@@ -744,6 +749,7 @@
       cover, text: story, format: tools, body, readOnly,
       label: "Task journal", placeholder: "What was this task like?",
       // Autosave (JournalSurface.AUTOSAVE): the same rule as every journal.
+      writer: store.writer,
       save: (markdown) => store.save(markdown),
       onSaveState: (state, text) => say(state === "saved" ? "Journal saved." :
         text === "Not saved: changed on another device" ? "This journal changed on another device. Your text stays here: copy it, then reopen the task." : text),

@@ -2,7 +2,7 @@
 /* global self, caches, Response */
 // Library shell cache. Private journal bodies, API responses, and media never
 // enter Cache Storage: only the static files the Library needs to open offline.
-const CACHE = "dcc-library-shell-v4";
+const CACHE = "dcc-library-shell-v5";
 const SHELL = [
   "/library", "/public/library.webmanifest",
   "/public/css/tokens.css", "/public/css/dashboard.css", "/public/css/core-ui.css",
@@ -12,7 +12,7 @@ const SHELL = [
   "/public/js/ink/strokes.js", "/public/js/ink/canvas.js", "/public/js/ink/shapes.js",
   "/public/js/journal-notebook.js", "/public/js/journal-sketchbook.js", "/public/js/journal-drafts.js",
   "/public/js/journal-targets.js", "/public/js/journal-media.js", "/public/js/journal-export.js",
-  "/public/js/journal-surface.js", "/public/js/ink-migration.js",
+  "/public/js/journal-outbox.js", "/public/js/journal-surface.js", "/public/js/ink-migration.js",
   "/public/js/library-workspace.js", "/public/js/core-ui.js", "/public/js/completion-memories.js", "/public/js/journal-blocks.js",
   "/public/fonts/Poppins-Regular.ttf", "/public/fonts/Poppins-Medium.ttf",
   "/public/fonts/Poppins-SemiBold.ttf", "/public/fonts/Poppins-Bold.ttf",
