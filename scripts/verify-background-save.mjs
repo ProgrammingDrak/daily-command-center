@@ -4,6 +4,7 @@
 // - A save that could not be sent is on the device, shows on the next visit,
 //   and is sent then.
 // Run: CHROME_PATH=<chrome or edge> node scripts/verify-background-save.mjs
+/* global window, document, performance, Event, indexedDB */
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { setImmediate } = require("node:timers");
 const { create, digest } = require("./public/js/journal-outbox.js");
 
 function memoryStore(rows = new Map()) {
