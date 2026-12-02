@@ -114,8 +114,8 @@ test("a conflict stops, keeps the local copy and refuses later saves until a per
   assert.equal(box.conflict("day"), null);
 });
 
-test("a refused save (400, 403, 413) stops like a conflict; 401 and 5xx keep retrying", async () => {
-  for (const [status, stops] of [[400, true], [403, true], [413, true], [401, false], [500, false]]) {
+test("a save the server will always refuse (404, 413) stops like a conflict; the rest keep retrying", async () => {
+  for (const [status, stops] of [[404, true], [413, true], [400, false], [403, false], [401, false], [500, false]]) {
     const { box, store, timers } = harness();
     box.register("note", async () => { throw Object.assign(new Error("no"), { status }); });
     const { local, sent } = box.put("day", "note", { body: "x" }, { base: { hash: "h0" } });

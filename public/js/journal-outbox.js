@@ -98,9 +98,10 @@
     const idle = (w) => !w.pending && !w.sending;
     // Unique across tabs: one tab must never remove another tab's newer copy.
     const nextRevision = (w) => (w.revision = Math.max(w.revision + 1, now() * 1000 + Math.floor(Math.random() * 1000)));
-    // The server refused this copy and will refuse it again: stop, keep the
-    // copy, tell a person. 401, 408 and 429 pass with time, so they retry.
-    const refused = (error) => { const s = error?.status; return s === 409 || (s >= 400 && s < 500 && s !== 401 && s !== 408 && s !== 429); };
+    // The server will refuse this copy every time: changed elsewhere (409),
+    // gone (404, 410) or too large (413). Stop, keep the copy, tell a person.
+    // Everything else can pass with time (signed out, locked, busy): retry.
+    const refused = (error) => [409, 404, 410, 413].includes(error?.status);
     function release(w) {
       if (!idle(w) && !w.conflict) return;
       for (const done of w.waiters.splice(0)) done();
@@ -139,7 +140,7 @@
         if (job.id) getStore()?.remove(job.id, job.revision).catch(() => {});
         // A newer copy is waiting: its device row must carry what the server
         // holds now, so a reload does not send it from the older state.
-        if (w.pending && !w.pending.send) { const next = w.pending; next.local = next.local.catch(() => {}).then(() => persist(w, next)).catch(() => {}); }
+        if (w.pending && !w.pending.send) { const next = w.pending; next.local = next.local.catch(() => {}).then(() => (w.pending === next || w.sending === next ? persist(w, next) : null)).catch(() => {}); }
         job.done();
         emit(w, w.pending ? "pending" : "synced", { base: w.base });
         if (w.pending) pump(w); else release(w);

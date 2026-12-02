@@ -135,7 +135,7 @@
       snap({ cut: false });
       // No "Leave site?" question when this device keeps the copy: the next
       // visit sends it. Ask only when it cannot.
-      if (!dirty && !box.unsaved(key())) return;
+      if (!dirty && !stopped && !box.unsaved(key())) return;
       if (!target.send && localWorks && !localFailed) return;
       event.preventDefault();
       event.returnValue = "";
@@ -166,7 +166,7 @@
         const late = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("Saved on this device. Not sent yet: check your connection."), { waiting: true })), AUTOSAVE.sendWait); });
         try { await Promise.race([job.sent, late]); } finally { clearTimeout(timer); }
       },
-      unsaved: () => dirty || box.unsaved(key()),
+      unsaved: () => dirty || stopped || box.unsaved(key()),
       stop() {
         ended = true;
         clearTimeout(timer);

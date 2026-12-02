@@ -64,7 +64,8 @@ and leaving the page take the copy and return at once.
 - A reload or a closed tab loses nothing: the next visit sends what was left,
   and the journal shows that copy when reopened (`JournalOutbox.freshest`).
 - The page asks "Leave site?" only when the device cannot keep a copy.
-- A conflict (409) or a refused save (400, 403, 413) stops and says so. Words
+- A conflict (409) or a save the server will always refuse (404, 413) stops
+  and says so. Other failures (signed out, locked, busy) keep retrying. Words
   written after it join the kept copy. When the journal closes, the copy is
   downloaded as a Markdown file and also stays in IndexedDB for a month
   (kind `kept-copy`). It is never dropped silently.

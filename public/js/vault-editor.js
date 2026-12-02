@@ -171,12 +171,15 @@
       const box = window.JournalOutbox, day = (x) => String(x || "").slice(0, 10);
       const list = await surface.request("/api/vault/nodes?type=" + encodeURIComponent(note.type));
       const alike = (Array.isArray(list) ? list : list.nodes || []).filter((n) => n.slug && n.slug !== note.promoteFrom
-        && (n.frontmatter?.title || "") === (note.frontmatter.title || "") && day(n.frontmatter?.date) === day(note.frontmatter.date)).slice(-5);
+        && (n.frontmatter?.title || "") === (note.frontmatter.title || "") && day(n.frontmatter?.date) === day(note.frontmatter.date)).slice(0, 5);
       for (const candidate of alike) {
         const node = await surface.request(nodeUrl(candidate.slug));
         const theirs = box.digest(node.body || "");
-        if (theirs !== box.digest(note.body) && !context.ours.includes(theirs)) continue;
-        const hash = await surface.putNode(node.slug || candidate.slug, { frontmatter: note.frontmatter, body: note.body, message: `update ${candidate.slug}` }, node.hash, context);
+        const same = theirs === box.digest(note.body);
+        if (!same && !context.ours.includes(theirs)) continue;
+        const hash = same ? node.hash
+          : await surface.putNode(candidate.slug, { frontmatter: note.frontmatter, body: note.body, message: `update ${candidate.slug}` }, node.hash, context);
+        if (note.promoteFrom) { try { await fetch(nodeUrl(note.promoteFrom), { method: "DELETE" }); } catch { /* best effort */ } }
         return { slug: candidate.slug, hash };
       }
     }
@@ -627,8 +630,9 @@
       // A journal: the Save button hands the copy to the writer and closes at
       // once. The list refreshes when the server has it.
       const promoted = state.promoteFrom, job = state.saveJournal({ force: true });
-      close();
+      // Read before close(): closing hands the refused copy over and clears it.
       const refused = window.JournalOutbox.conflict(state.key);
+      close();
       if (!refused) toast("Saved");
       (job ? job.sent : Promise.resolve()).then(() => {
         const slug = window.JournalOutbox.base(state.key)?.slug || state.slug;

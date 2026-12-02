@@ -196,8 +196,9 @@ server.hangCreate = false;
 await openTask(); // a new visit: the answer never arrived, the copy is still on the device
 await page.addScriptTag({ path: path.join(root, "public/js/vault-editor.js") });
 await page.evaluate(() => window.JournalOutbox.resume());
-await until(() => server.updates.length === 1, "the next visit finds the note it made");
+await until(async () => !(await keptCopy()).some(([kind]) => kind === "vault-note"), "the next visit finds the note it made");
 ok(server.made.length === 1, "the note is not created a second time");
+ok(server.updates.length === 0, "an identical note is adopted without another write");
 
 ok(errors.length === 0, `no page errors (${errors.join("; ") || "none"})`);
 await browser.close();
