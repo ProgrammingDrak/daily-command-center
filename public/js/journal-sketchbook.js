@@ -1908,6 +1908,96 @@
       sheet.dataset.dccLayer = "above";
       sheet.setAttribute("aria-labelledby", panelId + "-grid-title");
       let selecting = false, picked = new Set(), confirming = false;
+      // ── Reorder: hold a page, then drag it to a new place ──
+      // Touch and pen: hold still for HOLD_MS, then drag. Moving sooner scrolls
+      // the sheet as usual. Mouse: press and drag. A short tap still opens or
+      // selects. Alt + Left/Right moves the focused page with the keyboard.
+      const HOLD_MS = 350, SLOP = 10;
+      let hold = null, drag = null, eatClick = false;
+      function reorder(from, to) {
+        // `to` is a slot 0..pages.length in the old order.
+        const slot = to > from ? to - 1 : to;
+        if (slot === from) return false;
+        const order = pages.map((_, n) => n);
+        order.splice(from, 1);
+        order.splice(slot, 0, from);
+        picked = new Set([...picked].map((n) => order.indexOf(n)));
+        restructure(order.map((n) => pages[n]), order.indexOf(index));
+        status(`Moved page ${from + 1} to position ${slot + 1}.`);
+        render();
+        sheet.querySelector(`[data-grid-page="${slot}"]`)?.focus({ preventScroll: true });
+        return true;
+      }
+      function dropSlot(x, y) {
+        let best = null, bestDistance = Infinity;
+        for (const button of sheet.querySelectorAll("[data-grid-page]")) {
+          const r = button.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+          const distance = (cx - x) ** 2 + (cy - y) ** 2;
+          if (distance < bestDistance) { bestDistance = distance; best = { button, after: x > cx, slot: Number(button.dataset.gridPage) + (x > cx ? 1 : 0) }; }
+        }
+        return best;
+      }
+      function clearMarks() {
+        sheet.querySelectorAll(".jsk-drop-before, .jsk-drop-after").forEach((el) => el.classList.remove("jsk-drop-before", "jsk-drop-after"));
+      }
+      function startDrag() {
+        if (!hold) return;
+        const { button, from, x, y } = hold;
+        clearTimeout(hold.timer);
+        hold = null;
+        const r = button.getBoundingClientRect();
+        const ghost = document.createElement("div");
+        ghost.className = "jsk-grid-ghost";
+        ghost.setAttribute("aria-hidden", "true");
+        ghost.style.width = r.width + "px";
+        ghost.style.height = r.height + "px";
+        const copy = document.createElement("canvas"), source = button.querySelector("canvas");
+        copy.width = source.width;
+        copy.height = source.height;
+        copy.getContext("2d").drawImage(source, 0, 0);
+        ghost.append(copy);
+        sheet.append(ghost);
+        button.classList.add("is-dragging");
+        drag = { from, ghost, dx: x - r.left, dy: y - r.top, slot: null };
+        moveDrag(x, y);
+        navigator.vibrate?.(10);
+      }
+      function moveDrag(x, y) {
+        drag.ghost.style.transform = `translate(${x - drag.dx}px, ${y - drag.dy}px)`;
+        // Near the top or bottom edge, scroll the sheet.
+        const box = sheet.getBoundingClientRect();
+        if (y < box.top + 60) sheet.scrollTop -= 14;
+        else if (y > box.bottom - 60) sheet.scrollTop += 14;
+        const target = dropSlot(x, y);
+        clearMarks();
+        drag.slot = target ? target.slot : null;
+        if (target) target.button.classList.add(target.after ? "jsk-drop-after" : "jsk-drop-before");
+      }
+      function endDrag(commit) {
+        if (hold) { clearTimeout(hold.timer); hold = null; }
+        if (!drag) return;
+        const { from, slot, ghost } = drag;
+        drag = null;
+        ghost.remove();
+        clearMarks();
+        sheet.querySelector(".is-dragging")?.classList.remove("is-dragging");
+        // The tap that ends a drag is not a page tap.
+        eatClick = true;
+        setTimeout(() => (eatClick = false), 400);
+        if (commit && slot !== null) reorder(from, slot);
+      }
+      sheet.addEventListener("pointermove", (event) => {
+        if (drag) { event.preventDefault(); moveDrag(event.clientX, event.clientY); return; }
+        if (!hold || event.pointerId !== hold.pointerId) return;
+        if (Math.hypot(event.clientX - hold.x, event.clientY - hold.y) <= SLOP) return;
+        if (event.pointerType === "mouse") startDrag();
+        else endDrag(false); // a scroll, not a hold
+      });
+      sheet.addEventListener("pointerup", () => endDrag(true));
+      sheet.addEventListener("pointercancel", () => endDrag(false));
+      // Once a drag starts, the finger moves the page, not the sheet.
+      sheet.addEventListener("touchmove", (event) => { if (drag) event.preventDefault(); }, { passive: false });
+      sheet.addEventListener("contextmenu", (event) => { if (event.target.closest?.("[data-grid-page]")) event.preventDefault(); });
       sheet.addEventListener("keydown", (event) => { if (event.key === "Escape") event.stopPropagation(); });
       sheet.addEventListener("close", () => sheet.remove());
       sheet.addEventListener("click", (event) => { if (event.target === sheet) sheet.close(); });
@@ -1916,7 +2006,7 @@
         sheet.innerHTML = `<div class="jsk-grid-inner">
           <span class="jsk-grid-handle" aria-hidden="true"></span>
           <div class="jsk-grid-head"><h2 id="${panelId}-grid-title">Pages</h2>
-            <span class="jsk-grid-count">${selecting ? `${count} selected` : `${pages.length} ${pages.length === 1 ? "page" : "pages"}`}</span>
+            <span class="jsk-grid-count">${selecting ? `${count} selected` : `${pages.length} ${pages.length === 1 ? "page" : "pages"}`}${readOnly || pages.length < 2 ? "" : " · hold and drag to reorder"}</span>
             <span class="jsk-spacer"></span>
             ${readOnly ? "" : `<button type="button" data-grid-select aria-pressed="${selecting}">${selecting ? "Cancel" : "Select"}</button>`}
             <button type="button" data-grid-done>Done</button></div>
@@ -1934,11 +2024,25 @@
           context.scale(0.2, 0.2);
           paintPage(context, pages[n], false);
           button.onclick = () => {
+            if (eatClick) { eatClick = false; return; }
             if (!selecting) { sheet.close(); turn(n); return; }
             picked.has(n) ? picked.delete(n) : picked.add(n);
             confirming = false;
             render();
           };
+          if (readOnly || pages.length < 2) return;
+          button.addEventListener("pointerdown", (event) => {
+            if (!event.isPrimary || event.button > 0 || drag) return;
+            endDrag(false);
+            hold = { button, from: n, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+            hold.timer = setTimeout(startDrag, event.pointerType === "mouse" ? 1e9 : HOLD_MS);
+          });
+          button.addEventListener("keydown", (event) => {
+            if (!event.altKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+            event.preventDefault();
+            if (event.key === "ArrowLeft" && n > 0) reorder(n, n - 1);
+            if (event.key === "ArrowRight" && n < pages.length - 1) reorder(n, n + 2);
+          });
         });
         const on = (selector, run) => { const el = sheet.querySelector(selector); if (el) el.onclick = run; };
         on("[data-grid-done]", () => sheet.close());

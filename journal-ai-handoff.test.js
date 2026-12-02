@@ -70,3 +70,15 @@ test("both pages load the helper before the sketchbook, and the offline shell ha
   }
   assert.match(read("library-sw.js"), /"\/public\/js\/journal-ai-handoff\.js"/);
 });
+
+test("the page grid reorders by hold-and-drag and by Alt + arrow keys", () => {
+  const sketch = read("public/js/journal-sketchbook.js");
+  assert.match(sketch, /const HOLD_MS = 350, SLOP = 10;/);
+  assert.match(sketch, /function reorder\(from, to\)/);
+  // A drag owns the finger: the sheet does not scroll under it.
+  assert.match(sketch, /addEventListener\("touchmove", \(event\) => \{ if \(drag\) event\.preventDefault\(\); \}, \{ passive: false \}\)/);
+  // The tap that ends a drag does not also open the page.
+  assert.match(sketch, /if \(eatClick\) \{ eatClick = false; return; \}/);
+  assert.match(sketch, /event\.altKey \|\| !\["ArrowLeft", "ArrowRight"\]/);
+  assert.match(read("public/css/journal-sketchbook.css"), /\.jsk-grid-ghost \{/);
+});
