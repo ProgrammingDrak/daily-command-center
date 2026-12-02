@@ -121,8 +121,8 @@ device only"). The owner's photos stay in the personal vault and are not changed
 | Manifest and `holders` | Tables `journal_media`, `journal_media_holders` | Built |
 | Where the reduced copy is kept | Private object storage if it is configured. If not, table `journal_media_lowres` | Built |
 | Resolution order | (1) this device, (3) reduced copy from DCC Cloud | Built |
-| Resolution order (2), a holder through the relay | Phase 3 | Not built |
-| Safety signal | Storage dialog: "Full file on 1 device only" | Built. The offer to add a holder needs the relay |
+| Resolution order (2), a holder through the relay | Phase 3 | Built. See "Build status: the relay" |
+| Safety signal | Storage dialog: "Full file on 1 device only" | Built, with the offer to add a holder |
 | Video | 720p copy | Not built. Photos only. A browser cannot make a 720p copy reliably |
 
 Rules that the code keeps:
@@ -174,6 +174,39 @@ Rules:
 Why this fits: the cloud cost is only notes, low-res copies and files in
 transit. Full-resolution storage is spread over the person's own devices, and
 those devices back each other up.
+
+### Build status: the relay
+
+Built for DCC Cloud accounts. The owner's vault and "This device only" accounts do not use it.
+
+| Part | Where | State |
+|---|---|---|
+| Ask for a full file | Storage dialog, "Get the full files on this device". `POST /api/journal-vault/relay/requests` | Built |
+| Notify the holder | The Library polls `GET /relay` when it opens and one time each minute | Built. No push message |
+| Send | A device that holds the file sends it to `PUT /relay/:hash` | Built |
+| Pick up | `GET /relay/:hash`, SHA-256 check on the device, store, then `DELETE` | Built |
+| Add to holders | The next sync adds the device to `holders` | Built |
+| Where the bytes wait | Table `journal_relay_slots` (database) | Built |
+| End-to-end encryption of slots | Later | Not built |
+
+Rules that the code keeps:
+
+- The server also checks the bytes: the size and the SHA-256 must be those of the
+  photo. A file that nobody asked for is refused.
+- The bytes are removed at pickup, or 7 days after the upload. A request with
+  no upload ends after 30 days.
+- One file: 25 MB or less. One account: 100 MB waiting, 200 open requests.
+  A larger file moves with "Export all".
+- Each query is scoped by the account. The device id only decides which list a
+  request shows in. It is not a security boundary inside one account.
+- The holder's Library must be open for the file to move.
+- One account moves one relay file at a time. A second request gets 429 with
+  the code `relay_busy`, and the device tries again in the next pass.
+- The server reads the slot before it reads an upload. No request, a filled
+  slot, or a body larger than the photo: the body is not read.
+- A device does not send a full file on a cellular or data-saver connection.
+- Expired bytes do not count in the quota. The server removes them when it
+  starts and one time each hour.
 
 ## Phase 3: connect GitHub
 
