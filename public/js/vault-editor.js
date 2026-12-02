@@ -136,15 +136,59 @@
 
   // ── Edit ──
   // `sketch` opens a journal straight into its full-screen sketchbook.
-  function openEdit(node, { sketch = false } = {}) {
-    const fm = Object.assign({}, node.frontmatter || {});
-    buildForm({ mode: "edit", type: fm.type || "note", slug: node.slug, hash: node.hash, frontmatter: fm, body: node.body || "", sketch });
+  async function openEdit(node, { sketch = false } = {}) {
+    let fm = Object.assign({}, node.frontmatter || {}), body = node.body || "", hash = node.hash;
+    const key = keyFor(node.slug), box = window.JournalOutbox;
+    if (box && fm.type === "journal") {
+      // A save from a moment ago (or from the last visit) may still be on its
+      // way: show that copy, not the server's older one.
+      await box.ready();
+      const newest = box.freshest(key, { body, base: { slug: node.slug, hash } });
+      if (newest.local) {
+        body = newest.body;
+        hash = newest.base?.hash || hash;
+        if (newest.payload?.frontmatter) fm = Object.assign({}, newest.payload.frontmatter);
+      }
+    }
+    buildForm({ mode: "edit", type: fm.type || "note", slug: node.slug, hash, frontmatter: fm, body, sketch, key });
+  }
+
+  // ── Background saving (journal-outbox.js) ──
+  // A journal's save is handed to the page's one writer, so it finishes after
+  // this editor closes. A note made here keeps its writer when reopened.
+  const writerKeys = new Map();
+  const keyFor = (slug) => writerKeys.get(slug) || "vault:" + slug;
+  const nodeUrl = (slug) => "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
+  window.JournalOutbox?.register("vault-note", async (note, base, context) => {
+    const surface = window.JournalSurface;
+    if (base?.slug) {
+      const hash = await surface.putNode(base.slug, { frontmatter: note.frontmatter, body: note.body, message: `update ${base.slug}` }, base.hash, context);
+      return { slug: base.slug, hash };
+    }
+    const made = await surface.request("/api/vault/create", surface.json("POST", { type: note.type, title: note.title, frontmatter: note.frontmatter, body: note.body }));
+    // Promote: the typed note now holds the content; the inbox source goes.
+    if (note.promoteFrom) { try { await fetch(nodeUrl(note.promoteFrom), { method: "DELETE" }); } catch { /* best effort */ } }
+    return { slug: made.slug, hash: made.node && made.node.hash };
+  });
+  // The note as the form shows it now.
+  function noteFrom(state, body) {
+    const q = (sel) => inner().querySelector(sel);
+    const title = q("#ed-title").value.trim();
+    const date = q("#ed-date").value.trim();
+    const fm = Object.assign({}, state.frontmatter);
+    fm.type = state.type;
+    if (title) fm.title = title; else delete fm.title;
+    if (date) fm.date = date; else if (state.type !== "fleeting") delete fm.date;
+    if (state.tags.length) fm.tags = state.tags; else delete fm.tags;
+    if (state.people.length) fm.people = state.people.map((p) => `[[${p.slug}|${p.name}]]`); else delete fm.people;
+    return { type: state.type, title, frontmatter: fm, body, promoteFrom: state.promoteFrom || null };
   }
 
   // ── The form ──
   function buildForm(s) {
     st?.clearDayStory?.();
     st = s;
+    st.key ||= st.slug ? keyFor(st.slug) : "vault:new:" + (crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2));
     st.tags = Array.isArray(st.frontmatter.tags) ? st.frontmatter.tags.slice() : (st.frontmatter.tags ? [st.frontmatter.tags] : []);
     st.people = normalizePeople(st.frontmatter.people);
     ensureOverlay();
@@ -249,8 +293,23 @@
       cover, text: prev, format: q("#ed-format-tools"), body: body.value,
       label: "Journal entry", placeholder: "Write your journal entry…",
       onAttachment: uploadAttachment, upload: uploadNotebookImage,
-      // Autosave while writing and on minimize (JournalSurface.AUTOSAVE). It
-      // keeps the editor open and never shows a pop-up.
+      // Autosave while writing, and at once on minimize, close or leaving
+      // (JournalSurface.AUTOSAVE). It runs in the background through the
+      // page's writer: nothing waits for it and no pop-up shows.
+      writer: window.JournalOutbox ? {
+        key: () => state.key,
+        kind: "vault-note",
+        snapshot: (markdown) => noteFrom(state, markdown),
+        base: () => ({ slug: state.slug, hash: state.hash }),
+        onSaved(base) {
+          if (!base?.slug) return;
+          if (!state.slug) writerKeys.set(base.slug, state.key);
+          state.mode = "edit";
+          state.slug = base.slug;
+          state.hash = base.hash;
+          state.promoteFrom = null;
+        },
+      } : undefined,
       save: () => save({ quiet: true }),
       // Full screen offers Journal (back here) and Close (saves, closes this).
       onSketchClose: close,
@@ -264,6 +323,7 @@
     if (entry) {
       state.clearDayStory = entry.destroy;
       state.readJournal = entry.read;
+      if (window.JournalOutbox) state.saveJournal = entry.saveNow;
       // Once per open: minimizing lands on this journal, not back in full screen.
       if (state.sketch) { state.sketch = false; entry.openSketchbook(); }
     }
@@ -542,6 +602,19 @@
   // the optimistic-lock hash.
   async function save(options) {
     const state = st;
+    if (state?.saveJournal && !(options && options.quiet)) {
+      // A journal: the Save button hands the copy to the writer and closes at
+      // once. The list refreshes when the server has it.
+      const promoted = state.promoteFrom, sent = state.saveJournal({ force: true });
+      close();
+      toast("Saved");
+      sent.then(() => {
+        const slug = window.JournalOutbox.base(state.key)?.slug || state.slug;
+        if (promoted) toast("Promoted to " + slug);
+        ctx.onSaved(slug);
+      }, (error) => toast(error.status === 409 ? "This note changed elsewhere. Your copy was kept." : error.message, "error"));
+      return;
+    }
     while (state && state.saving) await state.saving.catch(() => {});
     if (!state || st !== state) return;
     state.saving = persist(state, options || {});

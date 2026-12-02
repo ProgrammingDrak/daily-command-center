@@ -25,56 +25,116 @@
   // Every journal has typed text plus drawing pages. No journal turns this off.
   const RULES = Object.freeze({ notebook: true });
 
-  // Autosave, the same for every journal that passes `save`:
+  // Autosave, the same for every journal that passes `writer` (or `save`):
   // - after a short pause with the pen up (never during a stroke),
   // - at least every MAX_WAIT while you keep writing (between strokes),
-  // - at once when the full-screen sketchbook is minimized,
+  // - at once when the full-screen sketchbook is minimized or closed,
+  // - at once when the journal is closed or another one is opened,
   // - at once when the app is hidden or the page is left.
-  // A failed save keeps the changes and retries; a conflict stops and says so.
-  const AUTOSAVE = Object.freeze({ delay: 1200, maxWait: 10000, retry: [5000, 15000, 60000] });
+  // Every save is two steps (journal-outbox.js): the copy is written to this
+  // device, then sent in the background by the page's one writer. Nothing here
+  // waits for the network, so closing is instant and a save that is still on
+  // its way finishes after the journal is gone, or on the next visit.
+  // A failed send retries by itself; a conflict stops and says so.
+  const AUTOSAVE = Object.freeze({ delay: 1200, maxWait: 10000 });
+  const outbox = () => (typeof window === "undefined" ? null : window.JournalOutbox);
+  // Journals open on this page, by writer key. A conflict found while a
+  // journal is closed has no status line to show it, so the copy is handed
+  // to the person as a file.
+  const openJournals = new Map();
+  let localWorks = false;
+  function rescue(key, payload) {
+    const box = outbox();
+    try {
+      const url = URL.createObjectURL(new Blob([String(payload?.body ?? "")], { type: "text/markdown" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "journal-unsaved-copy-" + new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-") + ".md";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      window.DCC?.toast?.("A journal changed on another device before your last changes were saved. Your copy was downloaded.", "error");
+    } finally {
+      box?.clearConflict(key);
+    }
+  }
+  if (outbox()) {
+    outbox().onState((key, state, detail) => {
+      if (state === "local") localWorks = true;
+      if (state === "conflict" && !openJournals.get(key)) rescue(key, detail.payload);
+    });
+    // Send what an earlier visit left behind, once the page has settled.
+    window.addEventListener("load", () => setTimeout(() => outbox().ready(), 1500));
+  }
 
-  function autosave(entry, save, report) {
-    let timer = null, running = null, dirty = false, firstChange = 0, failures = 0, stopped = false;
+  // `target`: { key(), kind, snapshot(markdown) -> payload, base()?, send?, onSaved?(base) }
+  function autosave(entry, target, report) {
+    const box = outbox();
+    box.durable().then((keeps) => { if (keeps) localWorks = true; });
+    let timer = null, dirty = false, firstChange = 0, stopped = false, token = 0, last = null, localFailed = false;
+    const key = () => target.key();
     const say = (state, text) => { try { entry.saveState?.(state, text); report?.(state, text); } catch { /* display only */ } };
-    async function run() {
+    const mounted = key();
+    openJournals.set(mounted, (openJournals.get(mounted) || 0) + 1);
+    const unwatch = box.onState((changed, state) => {
+      if (changed !== key() || stopped) return;
+      // The copy is safe on this device; only a device that cannot keep one
+      // reports a failed send.
+      if (state === "waiting" && localFailed) say("error", "Not saved yet. Retrying");
+    });
+    // Take the copy now and hand it to the writer. Synchronous: safe to call
+    // as the journal closes. `cut` false leaves a stroke in progress alone.
+    function snap({ cut = true } = {}) {
       clearTimeout(timer);
-      if (running) { await running.catch(() => {}); return run(); }
+      if (stopped || !dirty) return null;
+      const busy = entry.isBusy();
+      if (busy && !cut && !entry.readCommitted) return null;
+      const mine = ++token;
+      let job;
+      try {
+        const payload = target.snapshot(busy && !cut ? entry.readCommitted() : entry.read());
+        job = box.put(key(), target.kind, payload, { base: target.base?.(), send: target.send });
+      } catch (error) {
+        say("error", error.message || "Not saved");
+        return null;
+      }
+      // A stroke left out of this copy is saved by the next one.
+      dirty = busy && !cut;
+      firstChange = 0;
+      last = job;
+      say("saving", "Saving…");
+      const current = () => mine === token && !dirty && !stopped;
+      job.local.then(() => { localFailed = false; if (current()) say("saved", "Saved on this device"); },
+        () => { localFailed = true; });
+      job.sent.then(() => {
+        try { target.onSaved?.(box.base(key())); } catch { /* host bookkeeping */ }
+        if (current()) say("saved", "Saved");
+        else if (dirty && !stopped) say("pending", "Unsaved changes");
+      }, (error) => {
+        if (error?.status !== 409) return;
+        stopped = true;
+        say("error", "Not saved: changed on another device");
+      });
+      return job;
+    }
+    function run() {
+      clearTimeout(timer);
       if (stopped || !dirty) return;
       // A stroke in progress is never cut off; try again right after it.
-      if (entry.isBusy()) { timer = setTimeout(() => run().catch(() => {}), 300); return; }
-      dirty = false;
-      firstChange = 0;
-      say("saving", "Saving…");
-      running = Promise.resolve().then(save);
-      try {
-        await running;
-        failures = 0;
-        if (dirty) say("pending", "Unsaved changes");
-        else say("saved", "Saved");
-      } catch (error) {
-        dirty = true;
-        if (error?.status === 409) {
-          stopped = true;
-          say("error", "Not saved: changed on another device");
-        } else {
-          say("error", "Not saved yet. Retrying");
-          timer = setTimeout(() => run().catch(() => {}), AUTOSAVE.retry[Math.min(failures++, AUTOSAVE.retry.length - 1)]);
-        }
-        throw error;
-      } finally {
-        running = null;
-      }
+      if (entry.isBusy()) { timer = setTimeout(run, 300); return; }
+      snap();
     }
-    const now = () => run().catch(() => {});
-    const hidden = () => { if (document.visibilityState === "hidden") now(); };
+    const hidden = () => { if (document.visibilityState === "hidden") snap({ cut: false }); };
+    const leavingPage = () => { snap({ cut: false }); };
     const leaving = (event) => {
-      if (!dirty && !running) return;
-      now();
+      snap({ cut: false });
+      // No "Leave site?" question when this device keeps the copy: the next
+      // visit sends it. Ask only when it cannot.
+      if (localWorks || (!dirty && !box.unsaved(key()))) return;
       event.preventDefault();
       event.returnValue = "";
     };
     document.addEventListener("visibilitychange", hidden);
-    window.addEventListener("pagehide", now);
+    window.addEventListener("pagehide", leavingPage);
     window.addEventListener("beforeunload", leaving);
     return {
       changed() {
@@ -84,17 +144,49 @@
         say("pending", "Unsaved changes");
         clearTimeout(timer);
         const waited = Date.now() - firstChange;
-        timer = setTimeout(now, waited >= AUTOSAVE.maxWait ? 0 : AUTOSAVE.delay);
+        timer = setTimeout(run, waited >= AUTOSAVE.maxWait ? 0 : AUTOSAVE.delay);
       },
-      now: run,
-      unsaved: () => dirty || !!running,
+      // Save at once, in the background. Returns nothing to wait for.
+      snap,
+      // Save and wait for the server (page moves and uploads need that).
+      // `force` saves even when nothing changed here (a new, empty journal).
+      async now({ force = false } = {}) {
+        if (force && !stopped) dirty = true;
+        const job = snap() || last;
+        if (stopped) throw Object.assign(new Error("This journal changed on another device"), { status: 409 });
+        if (job) await job.sent;
+      },
+      unsaved: () => dirty || box.unsaved(key()),
       stop() {
         clearTimeout(timer);
+        unwatch();
         document.removeEventListener("visibilitychange", hidden);
-        window.removeEventListener("pagehide", now);
+        window.removeEventListener("pagehide", leavingPage);
         window.removeEventListener("beforeunload", leaving);
+        const count = (openJournals.get(mounted) || 1) - 1;
+        if (count) openJournals.set(mounted, count); else openJournals.delete(mounted);
+        // A conflict nobody is looking at any more: hand over the copy.
+        for (const k of new Set([mounted, key()])) { const lost = box.conflict(k); if (lost && !openJournals.get(k)) rescue(k, lost.payload); }
       }
     };
+  }
+
+  // One vault note write, shared by every journal kind stored in the vault.
+  // After a reload (`context.ours`), a "changed elsewhere" answer may be our
+  // own earlier save that landed as the page closed: check before giving up.
+  async function putNode(slug, note, hash, context = {}) {
+    const path = "/api/vault/node/" + slug.split("/").map(encodeURIComponent).join("/");
+    const send = (expectedHash) => request(path, { ...json("PUT", { frontmatter: note.frontmatter, body: note.body, expectedHash, message: note.message }), keepalive: !!context.keepalive });
+    try {
+      return (await send(hash)).hash;
+    } catch (error) {
+      if (error.status !== 409 || !context.ours) throw error;
+      const box = outbox(), node = await request(path);
+      const theirs = box.digest(node.body || "");
+      if (theirs === box.digest(note.body)) return node.hash;
+      if (!context.ours.includes(theirs)) throw error;
+      return (await send(node.hash)).hash;
+    }
   }
 
   // The Sketchbook half of the day's Journal / Sketchbook button (working queue
@@ -152,14 +244,19 @@
   //   onSketchClose    closes the journal's host; gives the full-screen
   //                    sketchbook Journal and Close buttons in place of
   //                    Minimize (optional). Close saves first.
-  //   save()           persists entry.read(); turns on AUTOSAVE (optional). Hosts
-  //                    with their own local-first saving (the Library) leave it
-  //                    out and report state with entry.saveState(state, text).
+  //   writer           turns on AUTOSAVE through the page's save writer
+  //                    (journal-outbox.js): { key(), kind, snapshot(markdown),
+  //                    base()?, onSaved?(base) }. `kind` names a registered
+  //                    sender, so a save survives closing and reloading.
+  //   save(markdown)   a plain save function instead of `writer`: same
+  //                    autosave, but it cannot outlive a reload. Hosts with
+  //                    their own local-first saving (the Library) pass neither
+  //                    and report state with entry.saveState(state, text).
   //   onSaveState      (state, text) for the host's own status line (optional)
   // With `save`, the entry also has saveNow() and unsaved().
   function mount({ cover, text, format, body = "", readOnly = false, label = "Journal text", placeholder,
     onChange = () => {}, upload, onAttachment, onUploadError = () => {}, onSketchMinimize, onSketchClose, pageTransfer = null,
-    save, onSaveState }) {
+    save, writer, onSaveState }) {
     let saver = null;
     const editor = window.DCC?.CompletionMemories?.mountJournalEntry;
     if (!editor) throw new Error("The journal editor is unavailable. Reload DCC and retry.");
@@ -182,18 +279,21 @@
       onChange: () => { saver?.changed(); onChange(); },
       onAttachment: attach,
       onNotebookImage: readOnly ? undefined : upload,
-      // Minimizing saves at once, before the host's own minimize step.
-      onSketchMinimize: () => { saver?.now().catch(() => {}); onSketchMinimize?.(); },
-      onSketchClose: onSketchClose ? { save: () => saver?.now(), done: onSketchClose } : null,
+      // Minimizing saves at once, in the background, before the host's own step.
+      onSketchMinimize: () => { saver?.snap(); onSketchMinimize?.(); },
+      // Close takes the copy and closes at once; the save finishes behind it.
+      onSketchClose: onSketchClose ? { save: () => { saver?.snap(); }, done: onSketchClose } : null,
       pageTransfer: readOnly ? null : pageTransfer
     });
-    if (save && !readOnly) {
-      saver = autosave(entry, () => save(entry.read()), onSaveState);
+    if ((writer || save) && !readOnly && outbox()) {
+      const plainKey = "journal:" + (crypto.randomUUID?.() || Math.random().toString(36).slice(2));
+      saver = autosave(entry, writer || { key: () => plainKey, kind: null, snapshot: (markdown) => ({ body: markdown }), send: (payload) => save(payload.body) }, onSaveState);
       entry.saveNow = saver.now;
       entry.unsaved = saver.unsaved;
       const destroy = entry.destroy;
       entry.destroy = () => {
-        if (saver.unsaved()) saver.now().catch(() => {});
+        // The copy is taken before the editor goes; the send outlives it.
+        saver.snap();
         saver.stop();
         destroy();
       };
@@ -251,5 +351,5 @@
     };
   }
 
-  return { RULES, AUTOSAVE, GROUPS, SKETCH_ICONS, SKETCH_ICON, sketchIcon, mount, vaultPages, kindOf, titleOf, isJournalSlug, request, json };
+  return { RULES, AUTOSAVE, GROUPS, SKETCH_ICONS, SKETCH_ICON, sketchIcon, mount, vaultPages, kindOf, titleOf, isJournalSlug, request, json, putNode };
 });

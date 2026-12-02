@@ -35,15 +35,40 @@ journals live under the year they were made.
 
 - about 1.2 s after the pen lifts, if nothing else is drawn or typed;
 - at least every 10 s during nonstop writing, between strokes;
-- at once on **Minimize** of the full-screen sketchbook;
+- at once on **Minimize** or **Close** of the full-screen sketchbook;
+- at once when the journal is closed or another one is opened;
 - at once when the app is hidden or the page is left.
 
-A save never starts while the pen is down. A failed save keeps the changes and
-retries (5 s, 15 s, 60 s); a conflict (409) stops and says so. The full-screen
-bar shows a small fixed-width state (Unsaved / Saving… / ✓ Saved / Not saved)
-with no pop-ups, so the toolbar never moves while you write.
+A save never starts while the pen is down. The full-screen bar shows a small
+fixed-width state (Unsaved / Saving… / ✓ Saved / Not saved) with no pop-ups,
+so the toolbar never moves while you write.
 
-Task journals and the vault-editor day journal pass `save` and use this rule.
+### Saving in the background
+
+Every save goes through one writer per page, `JournalOutbox`
+(`public/js/journal-outbox.js`). It sits above the editors, so a save outlives
+the journal that made it. A save is two steps:
+
+1. **Device.** The newest copy is written to IndexedDB (`dcc-journal-outbox`),
+   with what is needed to send it. This takes a few milliseconds.
+2. **Server.** The copy is sent in the background.
+
+Nothing in the app waits for step 2. Close, Minimize, opening another journal
+and leaving the page take the copy and return at once.
+
+- One ordered writer per journal: writes never overlap, only the newest copy
+  is sent, and each write carries the hash the one before it returned.
+- The device copy is removed only after the server accepted that exact copy.
+- A failed send keeps the copy and retries by itself (5 s, 15 s, 60 s, 5 min,
+  and again when the device is back online or the app is shown).
+- A reload or a closed tab loses nothing: the next visit sends what was left,
+  and the journal shows that copy when reopened (`JournalOutbox.freshest`).
+- The page asks "Leave site?" only when the device cannot keep a copy.
+- A conflict (409) stops and says so. With no journal open to show it, the
+  unsaved copy is downloaded as a Markdown file. It is never dropped silently.
+- Copies belong to one account; another account's copies are left alone.
+
+Task journals and the vault-editor day journal pass `writer` and use this rule.
 The Library already saves each change on the device within 0.7 s
 (`JournalDrafts`), then syncs; it shows its local state in the same indicator.
 
@@ -164,6 +189,7 @@ is created in the vault on the next sync. Uncached attachments need a network.
 DCC_REVIEW_LIBRARY=1 PORT=8102 npm run ui-review:serve
 node scripts/verify-library.mjs
 node scripts/verify-task-journal.cjs
+node scripts/verify-background-save.mjs
 node scripts/verify-journal-notebook.cjs
 node scripts/verify-journal-pencil.mjs
 node scripts/verify-journal-fullscreen.mjs
