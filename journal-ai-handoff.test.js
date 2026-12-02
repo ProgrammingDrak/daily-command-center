@@ -55,7 +55,7 @@ test("the sketchbook offers Ask AI in Send pages, the page grid and the full-scr
   assert.match(sketch, /data-grid-ai/);
   assert.match(sketch, /\["Ask AI about pages"/);
   // Ask AI does not need a host journal list, so Send pages shows without one.
-  assert.match(sketch, /<button type="button" data-send-pages \$\{readOnly \? "hidden" : ""\}>Send pages<\/button>/);
+  assert.match(sketch, /data-send-pages \$\{readOnly \|\| \(!pageTransfer && !window\.JournalAiHandoff\) \? "hidden" : ""\}>Send pages</);
   // The share call keeps the tap: no await between the submit and navigator.share.
   const body = sketch.slice(sketch.indexOf("function sendToAi("), sketch.indexOf("navigator.share("));
   assert.ok(body.length > 0);

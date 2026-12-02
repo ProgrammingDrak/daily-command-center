@@ -202,7 +202,7 @@
       <button type="button" data-finger aria-pressed="false" ${readOnly ? "hidden" : ""}>Finger draw: off</button>
       <button type="button" data-export>Export drawing</button>
       <button type="button" data-import ${readOnly ? "hidden" : ""}>Import drawing</button>
-      <button type="button" data-send-pages ${readOnly ? "hidden" : ""}>Send pages</button>
+      <button type="button" data-send-pages ${readOnly || (!pageTransfer && !window.JournalAiHandoff) ? "hidden" : ""}>Send pages</button>
       <span class="jsk-page-label" data-page-label></span><span class="jsk-spacer"></span><button type="button" data-undo aria-label="Undo drawing" ${readOnly ? "hidden" : ""}>↶</button><button type="button" data-redo aria-label="Redo drawing" ${readOnly ? "hidden" : ""}>↷</button></div>
       <div data-sketch class="journal-drawer-content" id="${panelId}" hidden>
         <div class="jsk-toolbox" role="group" aria-label="Drawing tools"></div><div class="jsk-context" data-context></div>
@@ -2006,7 +2006,7 @@
         sheet.innerHTML = `<div class="jsk-grid-inner">
           <span class="jsk-grid-handle" aria-hidden="true"></span>
           <div class="jsk-grid-head"><h2 id="${panelId}-grid-title">Pages</h2>
-            <span class="jsk-grid-count">${selecting ? `${count} selected` : `${pages.length} ${pages.length === 1 ? "page" : "pages"}`}${readOnly || pages.length < 2 ? "" : " · hold and drag to reorder"}</span>
+            <span class="jsk-grid-count">${selecting ? `${count} selected` : `${pages.length} ${pages.length === 1 ? "page" : "pages"}`}${readOnly || selecting || pages.length < 2 ? "" : " · hold and drag to reorder"}</span>
             <span class="jsk-spacer"></span>
             ${readOnly ? "" : `<button type="button" data-grid-select aria-pressed="${selecting}">${selecting ? "Cancel" : "Select"}</button>`}
             <button type="button" data-grid-done>Done</button></div>
