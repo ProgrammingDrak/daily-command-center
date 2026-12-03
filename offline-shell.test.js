@@ -121,3 +121,13 @@ test("the dashboard registers the same worker as the Library", () => {
   assert.match(read("public/js/offline-shell.js"), /serviceWorker\.register\(WORKER\)/);
   assert.match(read("public/js/offline-shell.js"), /var WORKER = "\/library-sw\.js";/);
 });
+
+test("offline, the Tasks page Journal and Sketchbook buttons open the day in the Library", () => {
+  const tab = read("public/js/vault-tab.js");
+  // No network: skip the vault and use the Library, which saves on the device and syncs later.
+  assert.match(tab, /if \(navigator\.onLine === false\) \{ openDailyInLibrary\(date, sketch\); return; \}/);
+  assert.match(tab, /catch \(_networkError\) \{ openDailyInLibrary\(date, sketch\); return; \}/);
+  assert.match(tab, /window\.location\.assign\(`\/library\?day=\$\{day\}\$\{sketch \? "&sketch=1" : ""\}`\)/);
+  const library = read("public/js/library-workspace.js");
+  assert.match(library, /if \(params\.get\("sketch"\) === "1"\) entry\?\.openSketchbook\?\.\(\);/);
+});
