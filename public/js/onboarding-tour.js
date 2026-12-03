@@ -332,10 +332,11 @@
       // loads, or Clerk immediately recreates the DCC session.
       window.__DCC_SIGNING_OUT__ = true;
       try { localStorage.removeItem("dcc-today-snapshot"); } catch (_error) {}
+      var shellCleared = window.DCCOfflineShell ? window.DCCOfflineShell.clear() : Promise.resolve();
       var dccLogout = fetch("/api/auth/logout", { method: "POST" });
       var clerkLogout = import("/vendor/drake-auth/browser.js")
         .then(function(auth){ return auth.clerkSignOut(); });
-      await Promise.allSettled([dccLogout, clerkLogout]);
+      await Promise.allSettled([dccLogout, clerkLogout, shellCleared]);
       window.location.href = "/login";
     });
     document.addEventListener("click", function(e){
