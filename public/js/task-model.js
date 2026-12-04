@@ -784,6 +784,20 @@
   function ridersOf(parentId, pool) { return _arr(pool).filter(function (c) { return !!c && c.wrapId === parentId; }); }
   function subtasksOf(parentId, pool) { return _arr(pool).filter(function (c) { return !!c && c.subtaskOf === parentId; }); }
 
+  // Queue focus uses canonical IDs and date-scoped alias resolution, just like details.
+  function focusFamily(blocks, taskId) {
+    const tasks = projectCollection(_arr(blocks).filter(row => !row.deleted_at), {canonicalIds:true});
+    const current = tasks.find(task => task.id === taskId);
+    if (!current) return null;
+    const parent = current.subtaskOf && !current._hierarchyIssue
+      ? tasks.find(task => task.id === current.subtaskOf) : null;
+    const owner = parent || current;
+    const unavailable = !!(current.subtaskOf && !parent);
+    return {current, parent, owner, unavailable,
+      children: unavailable ? [] : subtasksOf(owner.id, tasks).filter(task => !task._hierarchyIssue && !['archived','deleted','cancelled'].includes(task.status)),
+      open: task => !['done','completed','archived','deleted','cancelled'].includes(task.status)};
+  }
+
   // ── Set selectors. Each existing call site keeps its EXACT semantics ──
   //
   // These are deliberately narrow rather than one clever configurable filter. C6a
@@ -1176,6 +1190,7 @@
     childrenOf: childrenOf,
     ridersOf: ridersOf,
     subtasksOf: subtasksOf,
+    focusFamily,
     // C6a — sets
     selectDone: selectDone,
     selectOpen: selectOpen,
