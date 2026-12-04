@@ -1530,7 +1530,11 @@
       const requested = params.get("journal"), day = params.get("day");
       if (requested && JournalSurface.isJournalSlug(requested)) await openEntry(requested);
       // The Tasks page opens a day journal here for accounts without the vault.
-      else if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(day + "T12:00:00Z").toISOString().slice(0, 10) === day) await createDay(day);
+      else if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && new Date(day + "T12:00:00Z").toISOString().slice(0, 10) === day) {
+        await createDay(day);
+        // The Tasks page Sketchbook button lands here when offline.
+        if (params.get("sketch") === "1") entry?.openSketchbook?.();
+      }
       else await shelf();
       const dialog = document.getElementById("library-dialog");
       dialog.querySelector("[data-cancel]").onclick = () => dialog.close();

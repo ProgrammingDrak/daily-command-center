@@ -876,14 +876,26 @@
   }
 
   // `sketch` opens the day's journal straight into its full-screen sketchbook.
+  // With no network, the vault cannot answer. The Library keeps the same day
+  // journal on this device and syncs it later, so open the day there instead.
+  function openDailyInLibrary(date, sketch) {
+    const now = new Date(), two = (n) => String(n).padStart(2, "0");
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(date || "")) ? date
+      : (typeof __todayDate !== "undefined" && __todayDate) || `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+    window.location.assign(`/library?day=${day}${sketch ? "&sketch=1" : ""}`);
+  }
+
   async function openDaily(date, { sketch = false } = {}) {
+    if (navigator.onLine === false) { openDailyInLibrary(date, sketch); return; }
     try {
       const options = { method: "POST" };
       if (date) {
         options.headers = { "Content-Type": "application/json" };
         options.body = JSON.stringify({ date });
       }
-      const r = await fetch("/api/vault/daily", options);
+      let r;
+      try { r = await fetch("/api/vault/daily", options); }
+      catch (_networkError) { openDailyInLibrary(date, sketch); return; }
       const d = await r.json();
       // The personal vault is for its owner only. Other accounts keep the day
       // journal in their own Library (this device plus their sync target).
