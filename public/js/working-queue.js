@@ -497,6 +497,123 @@
     },targets?'Snooze '+targets.length+' '+(targets.length===1?'item':'items'):'Snooze',undefined,targets?()=>document.querySelector('[data-queue-action="snooze-all"]:not(:disabled)')||document.querySelector('[data-queue-action="clear-conflict"]')||document.querySelector('[data-queue-action="retry"]')||document.querySelector('[data-queue-action="add"]'):undefined);
   }
   let detailRows=[];
+  const subtaskViews=new Map(),focusContexts=new Map();
+  let subtaskBusy=false;
+  function subtaskView(id){
+    if(!subtaskViews.has(id))subtaskViews.set(id,{expanded:false,title:'',createdId:null,error:''});
+    return subtaskViews.get(id);
+  }
+  async function loadFocusContext(row,force=false){
+    const previous=focusContexts.get(row.id);
+    if(previous?.promise)return previous.promise;
+    if(!force&&previous)return;
+    const entry={loading:true,error:''};focusContexts.set(row.id,entry);
+    entry.promise=(async()=>{
+      assertActionAccount();
+      // Read the source date, never change the itinerary's currently viewed date.
+      let rows;
+      if(row.date){
+        rows=await DCC.api('/api/blocks/range?start='+encodeURIComponent(row.date)+'&end='+encodeURIComponent(row.date));
+      }else{
+        const current=await DCC.api('/api/blocks/'+encodeURIComponent(row.id));
+        let parent=null;
+        if(current.parent_id)parent=await DCC.api('/api/blocks/'+encodeURIComponent(current.parent_id));
+        const owner=parent&&DCC.TaskModel.isTaskRow(parent)&&current.properties?.subtaskOf?parent:current;
+        rows=[current,...(parent?[parent]:[]),...await DCC.api('/api/blocks/'+encodeURIComponent(owner.id)+'/children')];
+      }
+      assertActionAccount();
+      const merged=new Map(detailRows.map(value=>[value.id,value]));
+      // A complete partition/children read removes stale, deleted context too.
+      if(row.date){for(const [id,value] of merged)if(value.date===row.date)merged.delete(id);}
+      else for(const [id,value] of merged)if(value.parent_id===(rows.find(r=>r.id===row.id)?.parent_id||row.id))merged.delete(id);
+      for(const value of rows)merged.set(value.id,value);
+      detailRows=[...merged.values()];
+      entry.rows=rows;
+    })().catch(error=>{entry.error=error.message;}).finally(()=>{entry.loading=false;entry.promise=null;if(sameAccount())backgroundRender();});
+    return entry.promise;
+  }
+  function familyFor(id){
+    // Prefer fresh context over older block-store snapshots for this control.
+    const loaded=focusContexts.get(id)?.rows;
+    const rows=new Map((loaded||contextRows()).map(row=>[row.id,row]));
+    if(!loaded)for(const row of detailRows)rows.set(row.id,row);
+    for(const item of items())rows.set(item.task.id,item.task);
+    return DCC.TaskModel.focusFamily([...rows.values()],id);
+  }
+  function subtaskControls(item){
+    const id=item.task.id,family=familyFor(id),context=focusContexts.get(id);
+    if(!context)Promise.resolve().then(()=>{if(!focusContexts.has(id)&&sameAccount())void loadFocusContext(item.task);});
+    if(!family)return '';
+    const owner=family.owner,view=subtaskView(owner.id),active=!!family.parent,expanded=active||view.expanded;
+    const disabled=subtaskBusy||sending||pending||conflict?'disabled':'';
+    const control=(action,label,target,extra='')=>button(action,label,id,'data-focus-target="'+esc(target||owner.id)+'" '+extra+' '+disabled);
+    const choices='<div class="wq-focus-switch" role="group" aria-label="Work focus">'+control('focus-parent','Parent task',owner.id,'aria-pressed="'+!expanded+'"')+control('subtasks','Subtasks · '+family.children.length,owner.id,'aria-expanded="'+expanded+'" aria-pressed="'+expanded+'"')+'</div>';
+    const back=active?'<p class="wq-parent-context">Part of <strong>'+esc(owner.title)+'</strong> '+control('focus-parent','↰ Back to parent',owner.id)+'</p>':'';
+    const error=context?.error||view.error;
+    let body=back+choices;
+    if(family.unavailable)return '<section class="wq-subtasks"><p role="status">Parent context is unavailable. Reload before switching focus.</p>'+control('subtask-retry','Retry',id)+'</section>';
+    if(error)body+='<p class="wq-subtask-error" role="status">'+esc(error)+'</p>'+control('subtask-retry','Retry',id);
+    if(expanded){
+      if(!context||context.loading)body+='<p class="wq-time" role="status">Loading subtasks…</p>';
+      else if(!context.error){
+        body+='<div class="wq-subtask-list">'+(family.children.length?family.children.map(task=>'<div class="wq-subtask-row'+(task.id===id?' is-current':'')+'"><span>'+(!family.open(task)?'✓ ':'')+esc(task.title)+'</span>'+(!family.open(task)?'<small>Completed</small>':control('focus-child',task.id===id?'Focusing':'Focus',task.id,'aria-pressed="'+(task.id===id)+'"'))+'</div>').join(''):'<p class="wq-time">No subtasks yet. Add your next small step.</p>')+'</div>';
+        body+='<form class="wq-subtask-form" data-subtask-owner="'+esc(owner.id)+'" data-subtask-source="'+esc(id)+'"><label>Next small step<input name="subtaskTitle" data-subtask-title maxlength="200" required value="'+esc(view.title)+'" '+(subtaskBusy||view.createdId?'readonly':'')+' placeholder="What needs your focus?"></label><button type="submit" '+disabled+'>'+(subtaskBusy?'Saving…':view.createdId?'Retry focus':'Add + focus')+'</button></form>';
+      }
+    }else body+='<div class="wq-subtask-summary"><span>'+family.children.filter(task=>!family.open(task)).length+' of '+family.children.length+' steps complete</span>'+control('subtasks','+ Add a subtask',owner.id)+'</div>';
+    return '<section class="wq-subtasks" aria-label="Subtask focus">'+body+'</section>';
+  }
+  async function switchSubtaskFocus(sourceId,targetId){
+    assertActionReady();
+    const source=items().find(item=>item.task.id===sourceId);
+    if(!source||source.status!=='foreground')throw new Error('Foreground changed. Review the current task.');
+    await loadFocusContext(source.task,true);assertActionReady();
+    if(!items().some(item=>item.task.id===sourceId&&item.status==='foreground'))throw new Error('Foreground changed. Review the current task.');
+    const family=familyFor(sourceId),context=focusContexts.get(sourceId);
+    if(context?.error)throw new Error(context.error);
+    if(!family||family.unavailable)throw new Error('Parent context is unavailable.');
+    const target=[family.owner,...family.children].find(task=>task.id===targetId);
+    if(!target||!family.open(target))throw new Error('This task is no longer open in this task family.');
+    if(sourceId===targetId){subtaskView(family.owner.id).expanded=false;subtaskView(family.owner.id).error='';render();return;}
+    subtaskView(family.owner.id).expanded=targetId!==family.owner.id;
+    // Existing coordinator atomically closes the old timer and starts the new one.
+    // No reminder or worker is created when moving within the task family.
+    await performTaskAction('foreground',targetId,{kind:'task'});
+    subtaskView(family.owner.id).error='';
+    activate(targetId);
+  }
+  function focusForegroundSwitch(){
+    document.querySelector('.wq-focus [data-queue-action="focus-parent"]:not(:disabled)')?.focus({preventScroll:true});
+  }
+  document.addEventListener('input',event=>{
+    const input=event.target.closest?.('[data-subtask-title]');if(!input)return;
+    subtaskView(input.closest('form').dataset.subtaskOwner).title=input.value;
+  });
+  document.addEventListener('submit',async event=>{
+    const form=event.target.closest?.('.wq-subtask-form');if(!form)return;
+    event.preventDefault();if(subtaskBusy)return;
+    const ownerId=form.dataset.subtaskOwner,sourceId=form.dataset.subtaskSource,view=subtaskView(ownerId);
+    const title=form.elements.subtaskTitle.value.trim();
+    if(!title){form.elements.subtaskTitle.setCustomValidity('Enter a subtask title.');form.elements.subtaskTitle.reportValidity();form.elements.subtaskTitle.oninput=()=>form.elements.subtaskTitle.setCustomValidity('');return;}
+    subtaskBusy=true;view.title=title;view.error='';let focusedNewStep=false;render();
+    try{
+      assertActionReady();
+      const family=familyFor(sourceId);
+      if(!family||family.owner.id!==ownerId||!family.open(family.owner)||family.unavailable)throw new Error('Parent task changed. Review it before adding a step.');
+      if(!view.createdId){
+        if(!window.blockStore?.createBlock)throw new Error('Task storage is still loading. Try again.');
+        const owner=await DCC.api('/api/blocks/'+encodeURIComponent(ownerId));assertActionReady();
+        if(owner.deleted_at||!DCC.TaskModel.focusFamily([owner],ownerId)?.open(DCC.TaskModel.fromBlock(owner)))throw new Error('Parent task is no longer open.');
+        const row=await window.blockStore.createBlock('block',{title,type:'task',status:'open',duration:0,subtaskOf:owner.id,rel:'subtask'},{parentId:owner.id,date:owner.date||null});
+        assertActionAccount();view.createdId=row.id;
+      }
+      // createBlock can return an optimistic WAL row. Never start it before ack.
+      const saved=await DCC.api('/api/blocks/'+encodeURIComponent(view.createdId));assertActionReady();
+      if(saved.deleted_at)throw new Error('The saved subtask is no longer available.');
+      await switchSubtaskFocus(sourceId,saved.id);
+      view.title='';view.createdId=null;focusedNewStep=true;
+    }catch(error){view.error=view.createdId?'Subtask retained. '+error.message:error.message;warn(error);}
+    finally{subtaskBusy=false;render();if(focusedNewStep)focusForegroundSwitch();}
+  });
   function rememberTaskContext(rows){detailRows=rows;}
   function contextRows(){
     const dates=new Set([...detailRows.map(r=>r.date),...items().map(item=>item.task.date)]),rows=new Map(detailRows.map(row=>[row.id,window.blockStore?.get?.(row.id)||row]));
@@ -539,6 +656,7 @@
     const root=document.getElementById('working-queue-root');if(!root)return;
     if(!sameAccount()){root.replaceChildren();return;}
     const focused=document.activeElement,focusKey=focused?.dataset.queueAction,focusId=focused?.dataset.taskId;
+    const draftFocus=focused?.matches('[data-subtask-title]')?{owner:focused.closest('form').dataset.subtaskOwner,start:focused.selectionStart,end:focused.selectionEnd}:null;
     const completedOpen=root.querySelector('.wq-completed')?.open;
     const periodFocused=focused?.matches('[data-completed-period]');
     const all=displayedItems();
@@ -572,7 +690,7 @@
       const pLabel=priority+' priority. Click to change to '+nextPriority+' priority. Tap, hold, Shift+Enter or Arrow Down to choose.';
       const glyph={'Very low':'⇊',Low:'↓',Medium:'=',High:'↑','Very high':'⇈'}[priority];
       const readingUrl=DCC.safeUrlAttr?.(row.properties?.readingSession?.url||'');
-      const ttl='<span class="ttl" role="button" tabindex="0" aria-label="Open task details: '+esc(task.title)+'" title="'+esc(title)+'">'+esc(title)+'</span>';
+      const ttl='<span class="ttl" role="button" tabindex="0" aria-label="Open task details: '+esc(task.title)+'" title="'+esc(title)+'">'+esc(foreground?exactTitle:title)+'</span>';
       const complete=completed||item.savingCompletion?'':'<button type="button" class="wq-complete quick-complete-control" data-queue-action="complete" data-task-id="'+esc(id)+'" title="Tap to complete. Hold for the same completion flow." aria-label="Complete task: '+esc(task.title)+'">'+WQ_ICON.bolt+'</button>';
       const prio=completed?'':button('priority',tile?'<span aria-hidden="true">'+glyph+'</span><span class="wq-priority-label">'+priority+'</span>':'<span aria-hidden="true">'+glyph+'</span>',id,'class="wq-priority-symbol'+(tile?' wq-priority-badge':'')+'" data-priority-level="'+level+'" aria-haspopup="dialog" aria-label="'+esc(pLabel)+'" title="'+esc(pLabel)+'"');
       const status='<span class="wq-status" data-wq-status="'+statusKey+'">'+esc(statusLabel)+'</span>';
@@ -596,8 +714,8 @@
         if(foreground){
           const progress=Math.min(1,activeMinutes/25),circ=2*Math.PI*44;
           body='<div class="wq-fg"><div class="wq-ring" aria-hidden="true"><svg viewBox="0 0 108 108"><circle cx="54" cy="54" r="44" class="wq-ring-track"/><circle cx="54" cy="54" r="44" class="wq-ring-fill" stroke-dasharray="'+(progress*circ).toFixed(1)+' '+circ.toFixed(1)+'" transform="rotate(-90 54 54)"/></svg><span><b>'+activeMinutes+'</b>min</span></div><div class="wq-fg-text">'+titleRow+'<p class="wq-time">'+esc(item.onBreak?'Timer paused · '+actual:activeMinutes+'m this session · '+actual)+'</p></div></div>';
-          bar=button('pause',WQ_ICON.pause+'Pause',id,'class="wq-big wq-big-amber"')+button('background',WQ_ICON.moon+'Send to background',id,'class="wq-big"')+'<button type="button" class="wq-big btn-schedule" data-schedule-id="'+esc(id)+'" aria-label="Schedule">'+WQ_ICON.cal+'Schedule</button>';
-          strip=complete.replace('class="wq-complete quick-complete-control"','class="wq-tool wq-tool-done quick-complete-control"').replace(WQ_ICON.bolt,WQ_ICON.bolt+'<span>Done</span>')+tool('photo','camera','Photo','aria-label="Add task photos"')+tool('details','info','Details')+(item.savingCompletion?'':tool('delete','trash','Delete','aria-haspopup="dialog" aria-label="Delete task: '+esc(task.title)+'"'));
+          bar=button('pause',WQ_ICON.pause+'Pause',id,'class="wq-big wq-big-amber"')+complete.replace('class="wq-complete quick-complete-control"','class="wq-big wq-big-finish quick-complete-control"').replace(WQ_ICON.bolt,WQ_ICON.bolt+'<span>Finish '+(familyFor(id)?.parent?'step':'task')+'</span>');
+          strip=tool('background','moon','Background')+'<button type="button" class="wq-tool btn-schedule" data-schedule-id="'+esc(id)+'" aria-label="Schedule">'+WQ_ICON.cal+'<span>Schedule</span></button>'+tool('photo','camera','Photo','aria-label="Add task photos"')+tool('details','info','Details')+(item.savingCompletion?'':tool('delete','trash','Delete','aria-haspopup="dialog" aria-label="Delete task: '+esc(task.title)+'"'));
         }else{
           const stat=(value,label)=>'<div class="wq-stat"><b>'+esc(value)+'</b><span>'+label+'</span></div>';
           body=titleRow+'<div class="wq-stats">'+stat(item.actualMinutes==null?'—':item.actualMinutes+'m','Focused saved')+stat(item.backgroundSince?elapsed+'m':'—','Waiting')+stat(item.snoozed?new Intl.DateTimeFormat(undefined,{timeZone:completionView.timeZone,hour:'numeric',minute:'2-digit'}).format(Date.parse(item.snoozedUntil)):reminder?(Date.parse(item.dueAt)<=Date.now()?'Now':reminder.replace('Check back in ','')):'—','Check back')+'</div>';
@@ -606,7 +724,7 @@
             tool('up','up','Up','aria-label="Move up" title="Move up one position. Hold or Shift+Enter to move to the top of this group."')+tool('down','down','Down','aria-label="Move down" title="Move down one position. Hold or Shift+Enter to move to the top of this group."')+
             tool('return','ret','Return',held?'disabled aria-describedby="queue-return-'+esc(id)+'" aria-label="Return to Priority"':'aria-label="Return to Priority" title="Return to Priority"')+tool('details','info','Details')+(item.savingCompletion?'':tool('delete','trash','Delete','aria-haspopup="dialog" aria-label="Delete task: '+esc(task.title)+'"'));
         }
-        node.innerHTML=band+'<div class="wq-tile-body">'+body+attention+contextHtml(item)+(readingUrl?'<a class="wq-book" href="'+readingUrl+'" rel="noreferrer">'+WQ_ICON.book+'Open book in QuietShelf</a>':'')+'</div><div class="wq-bar">'+bar+'</div><div class="wq-strip">'+strip+'</div>';
+        node.innerHTML=band+'<div class="wq-tile-body">'+body+attention+contextHtml(item)+(readingUrl?'<a class="wq-book" href="'+readingUrl+'" rel="noreferrer">'+WQ_ICON.book+'Open book in QuietShelf</a>':'')+'</div><div class="wq-bar">'+bar+'</div>'+(foreground?subtaskControls(item):'')+'<div class="wq-strip">'+strip+'</div>';
         if(foreground&&!item.onBreak&&window.DCCWorkSessions?.checkInHtml)node.querySelector('.wq-tile-body').insertAdjacentHTML('beforeend',window.DCCWorkSessions.checkInHtml(task,Date.now()));
       }
       node.querySelectorAll('.btn-schedule').forEach(schedule=>schedule.addEventListener('click',event=>{event.stopPropagation();openSchedule(item,schedule).catch(warn);}));
@@ -674,6 +792,7 @@
     if(completedOpen)root.querySelector('.wq-completed')?.setAttribute('open','');
     if(periodFocused)root.querySelector('[data-completed-period]')?.focus({preventScroll:true});
     if(completedFocused)root.querySelector('.wq-completed > summary')?.focus({preventScroll:true});
+    if(draftFocus){const input=root.querySelector('[data-subtask-owner="'+CSS.escape(draftFocus.owner)+'"] [data-subtask-title]');input?.focus({preventScroll:true});input?.setSelectionRange(draftFocus.start,draftFocus.end);}
     updateBreakClocks();
     if(focusKey==='focus'&&items().some(i=>i.task.id===focusId&&!i.onBreak))root.querySelector('[data-queue-action="pause"][data-task-id="'+CSS.escape(focusId||'')+'"]')?.focus({preventScroll:true});
     if(focusKey)root.querySelector('[data-queue-action="'+CSS.escape(focusKey==='pause'&&items().some(i=>i.task.id===focusId&&i.onBreak)?'focus':focusKey)+'"][data-task-id="'+CSS.escape(focusId||'')+'"]')?.focus({preventScroll:true});
@@ -1013,6 +1132,18 @@
     if(action==='conflict'&&!conflict){reviewRejectedChanges();return;}
     if(action==='conflict'){const body=form('<p>'+esc(conflict?.message)+'</p><pre>'+esc(JSON.stringify(conflict?.note ? {command:conflict.body,notes:conflict.note.text} : conflict?.body,null,2))+'</pre>');DCC.overlay.open({kind:'modal',title:'Attempted change',body,actions:[{label:'Close'}]});return;}
     if(!item)return;
+    if(['subtasks','focus-parent','focus-child','subtask-retry'].includes(action)){
+      if(subtaskBusy)return;
+      const target=button.dataset.focusTarget,family=familyFor(item.task.id);
+      if(action==='subtasks'){
+        if(!family)return;
+        subtaskView(family.owner.id).expanded=!subtaskView(family.owner.id).expanded;
+        void loadFocusContext(item.task,true);render();return;
+      }
+      if(action==='subtask-retry'){if(family)subtaskView(family.owner.id).error='';void loadFocusContext(item.task,true);render();return;}
+      subtaskBusy=true;let switched=false;render();
+      switchSubtaskFocus(item.task.id,target).then(()=>{switched=true;}).catch(error=>{if(family)subtaskView(family.owner.id).error=error.message;warn(error);}).finally(()=>{subtaskBusy=false;render();if(switched)focusForegroundSwitch();});return;
+    }
     if(action==='expand'){
       // Display-only: no network. Focus follows the control the person used.
       const opening=openCard!==item.task.id;openCard=opening?item.task.id:null;justOpened=openCard;render();justOpened=null;

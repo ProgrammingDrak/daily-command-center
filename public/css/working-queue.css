@@ -404,5 +404,38 @@
   .wq-card.wq-tile.wq-opening { animation:wq-open .12s ease-out; }
   @keyframes wq-open { from { opacity:.6; transform:translateY(-2px); } to { opacity:1; transform:none; } }
 }
+
+/* Inline Parent / Subtask focus. Same timer and task actions, less visual weight. */
+.wq-focus.wq-tile .wq-priority-badge { min-height:44px; padding:6px 12px; border-width:1px; border-radius:9px; font-size:12px; }
+.wq-focus.wq-tile .wq-priority-badge span { font-size:12px; }
+.wq-focus .wq-ring { width:84px; height:84px; }
+.wq-focus .wq-bar { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.wq-focus .wq-bar > :first-child { grid-column:auto; }
+.wq-focus .wq-big-finish { background:#173c2c; border-color:#356b4f; color:#91e9b1; }
+.wq-focus .wq-strip .btn-schedule { width:auto; height:auto; min-height:52px; opacity:1; margin:0; border:0; border-radius:0; background:#111a2b; }
+.wq-focus .wq-strip .btn-schedule::after { display:none; }
+.wq-focus .wq-tool { min-height:52px; }
+.wq-subtasks { margin:0 16px 16px; min-width:0; }
+.wq-focus-switch { display:flex; gap:4px; padding:4px; border:1px solid #2a3753; border-radius:12px; background:#0e1626; }
+.wq-focus-switch button { flex:1; min-width:0; min-height:44px; padding:8px; border:1px solid transparent; border-radius:8px; background:transparent; font-size:12px; cursor:pointer; }
+.wq-focus-switch button[aria-pressed=true] { color:#91e9b1; background:#173c2c; border-color:#356b4f; }
+.wq-subtasks button:disabled { opacity:.55; cursor:progress; }
+.wq-subtask-summary { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; font-size:11px; color:#9fb0c9; }
+.wq-subtask-summary button,.wq-parent-context button,.wq-subtasks > button { min-height:44px; padding:8px; border:0; background:transparent; color:#91e9b1; cursor:pointer; font-size:12px; }
+.wq-parent-context { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 8px; font-size:12px; color:#9fb0c9; overflow-wrap:anywhere; }
+.wq-parent-context strong { color:var(--text); }
+.wq-subtask-list { display:grid; gap:6px; margin-top:12px; }
+.wq-subtask-row { display:flex; align-items:center; gap:8px; padding:4px 10px; border:1px solid #26344f; border-radius:10px; background:#111a2b; }
+.wq-subtask-row > span { flex:1; min-width:0; font-size:13px; overflow-wrap:anywhere; }
+.wq-subtask-row small { color:#9fb0c9; font-size:11px; }
+.wq-subtask-row button { min-height:44px; border:0; background:transparent; color:#91e9b1; padding:8px; font-size:12px; cursor:pointer; }
+.wq-subtask-row.is-current { border-color:#356b4f; background:#142a25; }
+.wq-subtask-form { display:flex; align-items:end; gap:8px; margin-top:12px; }
+.wq-subtask-form label { flex:1; min-width:0; font-size:11px; color:#9fb0c9; }
+.wq-subtask-form input { box-sizing:border-box; width:100%; min-height:44px; margin-top:5px; padding:10px; border:1px solid #354963; border-radius:10px; color:var(--text); background:#0e1626; font:inherit; font-size:13px; }
+.wq-subtask-form button { flex:none; min-height:44px; padding:8px 12px; border:1px solid #356b4f; border-radius:10px; background:#173c2c; color:#91e9b1; font-size:12px; cursor:pointer; }
+.wq-subtask-error { font-size:12px; color:#ffb4a8; overflow-wrap:anywhere; }
+.wq-subtask-form input:focus-visible { outline:2px solid var(--cyan); outline-offset:3px; }
+@media(max-width:360px) { .wq-subtask-form { flex-wrap:wrap; } .wq-subtask-form label { flex-basis:100%; } .wq-subtask-form button { width:100%; } }
 /* Focus rings sit inside edge-to-edge controls so the card's rounded clip never hides them. */
 .wq-card .wq-tool:focus-visible, .wq-card .wq-row-hit:focus-visible { outline:2px solid var(--cyan,#22d3ee); outline-offset:-3px; }
