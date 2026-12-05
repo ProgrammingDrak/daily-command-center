@@ -154,7 +154,7 @@
     setText("unscheduled-count", unscheduled);
     setText("whenever-pill-nav-count", whenever);
     setText("whenever-count", whenever);
-    const sum = triage + whenever;
+    const sum = triage + unscheduled + whenever;
     const total = document.getElementById("untimed-count");
     if (total) { total.textContent = String(sum); total.style.display = sum ? "" : "none"; }
     const t = document.getElementById("triage-pill-nav");
@@ -187,7 +187,6 @@
     let counts = { open: 0, total: 0 };
     keepFocus(list, () => { counts = window.renderUnscheduledInto(list, model) || counts; });
     if (!counts.total) list.innerHTML = '<div class="delegated-empty">Nothing waiting for a time slot.</div>';
-    syncOffClockDisclosure(model);
     const mode = typeof _sectionSort === "function" ? _sectionSort("unscheduled") : "manual";
     document.querySelectorAll("[data-unscheduled-sort]").forEach(b => {
       const on = b.dataset.unscheduledSort === (mode === "alpha" || mode === "created" ? mode : "manual");
@@ -195,22 +194,6 @@
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
     return counts.open;
-  }
-
-  function offClockKey(model) {
-    return DCC.TimeBlocks.collapseKey(model.viewDate, DCC.TimeBlocks.UNPLANNED_BLOCK);
-  }
-
-  function syncOffClockDisclosure(model) {
-    const toggle = document.getElementById("off-the-clock-toggle");
-    if (!toggle || !model) return;
-    const collapsed = isCollapsed(offClockKey(model));
-    toggle.setAttribute("aria-expanded", String(!collapsed));
-    toggle.querySelector(".time-block-chevron").textContent = collapsed ? "▸" : "▾";
-    document.getElementById("off-the-clock-content").hidden = collapsed;
-    document.getElementById("unscheduled-sort").hidden = collapsed;
-    // The toggle sits on the Day Progress line; a collapsed section leaves no box behind.
-    document.getElementById("unscheduled-sub")?.classList.toggle("is-collapsed", collapsed);
   }
 
   // The Triage half, the same way: the itinerary renders its own rows, plus the
@@ -435,7 +418,7 @@
 
   // Each pill opens only its own queue, preserving the existing row handlers.
   function open(half) {
-    half = half === "triage" ? half : "whenever";
+    half = ["triage", "unscheduled", "whenever"].includes(half) ? half : "whenever";
     build();
     if (typeof window.openTaskQueue === "function") window.openTaskQueue(half);
   }
@@ -449,7 +432,7 @@
   function applyDesign() {
     document.querySelectorAll("[data-whenever-label]").forEach(el => { el.textContent = LABEL; });
     document.querySelectorAll("[data-triage-label]").forEach(el => { el.textContent = TRIAGE_LABEL; });
-    const both = [TRIAGE_LABEL, LABEL].join(" \u00b7 ");
+    const both = [TRIAGE_LABEL, UNSCHEDULED_LABEL, LABEL].join(" \u00b7 ");
     document.querySelectorAll("[data-untimed-label]").forEach(el => { el.textContent = both; });
     // Each half's pill segment and drawer half wear one theme, so they swap together.
     setTheme(document.getElementById("whenever-pill-nav"), PILL_STYLE);
@@ -503,11 +486,7 @@
     const wheneverSeg = document.getElementById("whenever-pill-nav");
     if (wheneverSeg) wheneverSeg.addEventListener("click", () => open("whenever"));
     const offClockToggle = document.getElementById("off-the-clock-toggle");
-    offClockToggle?.addEventListener("click", () => {
-      const model = window.itineraryListModel();
-      toggleCollapsed(offClockKey(model));
-      syncOffClockDisclosure(model);
-    });
+    offClockToggle?.addEventListener("click", () => open("unscheduled"));
     const triageSeg = document.getElementById("triage-pill-nav");
     if (triageSeg) triageSeg.addEventListener("click", () => open("triage"));
     wireDrop(offClockToggle?.closest("[data-placement]"));
@@ -549,6 +528,8 @@
       else if (action === "collapse"){if(collapsed.has(id))collapsed.delete(id);else collapsed.add(id);build();}
     });
 
+    window.addEventListener("dcc:view-date-changed", build);
+    window.addEventListener("dcc:day-data-ready", build);
     build();
   }
 

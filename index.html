@@ -31,6 +31,7 @@
 <link rel="stylesheet" href="/public/css/completion-memories.css?v=day-sketch-10">
 <link rel="stylesheet" href="/public/css/journal-sketchbook.css?v=page-flow-3">
 <link rel="stylesheet" href="/public/css/task-workspace.css?v=day-sketch-1">
+<link rel="stylesheet" href="/public/css/focus-progress.css?v=focus-progress-1">
 <link rel="stylesheet" href="/public/css/device-views/glasses.css">
 </head>
 <body>
@@ -222,15 +223,9 @@
         <span class="progress-heading-actions"><span id="ppct">Loading…</span></span>
         <!-- Itinerary-only controls share the Day Progress line (task-workspace.css
              shows them for the List and Calendar views only). The list renderer
-             fills #it-toolbar-list; Off the Clock's content stays in #unscheduled-sub. -->
+             fills #it-toolbar-list; untimed work opens through the task modal. -->
         <div class="it-toolbar" id="it-toolbar" role="toolbar" aria-label="Itinerary controls">
           <button type="button" class="it-list-ctrl-btn it-toolbar-brief" data-itinerary-brief aria-label="Daily Brief"><span class="it-toolbar-brief-daily">Daily </span>Brief</button>
-          <span class="it-toolbar-offclock queue-theme--amber" id="it-toolbar-offclock" data-placement="unplanned">
-            <button type="button" class="time-block-toggle" id="off-the-clock-toggle" aria-expanded="true" aria-controls="off-the-clock-content" title="Work for this day without a start time. Drop a task here to unschedule it.">
-              <span class="time-block-chevron" aria-hidden="true">▾</span>
-              <span>Off the Clock</span><span class="untimed-sub-count" id="unscheduled-count" aria-live="polite">0</span>
-            </button>
-          </span>
           <span class="it-toolbar-list" id="it-toolbar-list"></span>
         </div>
       </div>
@@ -296,20 +291,24 @@
 <div class="tab-content" id="tab-schedule" role="tabpanel" aria-labelledby="task-view-list">
   <!-- The Itinerary add-task bar lives in the bottom-right "+" launcher. -->
   <div class="tl" id="timeline" style="display:none"></div>
-  <section class="untimed-sub queue-theme--amber off-the-clock" id="unscheduled-sub" aria-label="Off the Clock">
-    <div class="untimed-sub-head" data-placement="unplanned">
-      <h3 class="untimed-sub-title">Off the Clock</h3>
-      <div class="untimed-sort" id="unscheduled-sort" role="group" aria-label="Sort Off the Clock">
-        <button type="button" data-unscheduled-sort="manual">Manual</button>
-        <button type="button" data-unscheduled-sort="alpha">A–Z</button>
-        <button type="button" data-unscheduled-sort="created">New</button>
-      </div>
+  <button type="button" class="itinerary-untimed-door queue-theme--amber" id="off-the-clock-toggle" data-placement="unplanned" aria-haspopup="dialog" aria-controls="tasks-drawer" title="Work for this day without a start time. Drop a task here to unschedule it.">
+    <span>Off the Clock</span><span class="untimed-sub-count" id="unscheduled-count" aria-live="polite">0</span>
+  </button>
+  <section class="day-focus is-empty" id="day-focus" aria-label="Day activity" aria-busy="true">
+    <div class="focus-header"><strong data-focus-title>Loading day activity…</strong><span data-focus-total></span></div>
+    <div class="focus-ruler" data-focus-ruler aria-label="Itinerary time blocks"></div>
+    <div class="focus-track-shell">
+      <div class="focus-track" data-focus-track role="group" aria-label="Tracked and planned activity"></div>
+      <span class="focus-now" data-focus-now role="img" hidden><time></time></span>
     </div>
-    <div id="off-the-clock-content">
-      <div class="it-list-view untimed-list" id="unscheduled-list">
-        <div class="delegated-empty">Nothing waiting for a time slot.</div>
-      </div>
-    </div>
+    <div class="focus-axis" data-focus-axis></div>
+    <div class="focus-legend" aria-label="Activity legend"><span><i aria-hidden="true"></i>Tracked</span><span><i class="focus-plan-key" aria-hidden="true"></i>Planned</span><span><i class="focus-now-key" aria-hidden="true"></i>Now</span></div>
+    <details class="focus-details"><summary>Details</summary>
+      <p class="focus-note" data-focus-note role="status"></p>
+      <table aria-label="Day activity details"><thead><tr><th>Activity</th><th>Time</th><th>Status</th></tr></thead><tbody data-focus-rows></tbody></table>
+      <table class="focus-block-details" aria-label="Itinerary time blocks" hidden><caption>Time blocks</caption><tbody data-focus-block-rows></tbody></table>
+    </details>
+    <p class="focus-note" data-focus-empty role="status"></p>
   </section>
   <div id="list-view" class="it-list-view"></div>
   <div id="calendar-view" class="it-calendar-view" style="display:none"></div>
@@ -477,6 +476,21 @@
               </div>
               <div class="it-list-view untimed-list" id="triage-queue-list">
                 <div class="delegated-empty">Nothing to triage.</div>
+              </div>
+            </section>
+            <section class="untimed-sub queue-theme--amber off-the-clock" id="unscheduled-sub" aria-label="Off the Clock">
+              <div class="untimed-sub-head" data-placement="unplanned">
+                <h3 class="untimed-sub-title">Off the Clock</h3>
+                <div class="untimed-sort" id="unscheduled-sort" role="group" aria-label="Sort Off the Clock">
+                  <button type="button" data-unscheduled-sort="manual">Manual</button>
+                  <button type="button" data-unscheduled-sort="alpha">A–Z</button>
+                  <button type="button" data-unscheduled-sort="created">New</button>
+                </div>
+              </div>
+              <div id="off-the-clock-content">
+                <div class="it-list-view untimed-list" id="unscheduled-list">
+                  <div class="delegated-empty">Nothing waiting for a time slot.</div>
+                </div>
               </div>
             </section>
             <section class="untimed-sub queue-theme--sage" id="whenever-sub" aria-labelledby="whenever-sub-title">
@@ -2162,7 +2176,7 @@
 <script src="/public/js/task-actions.js?v=shared-actions-1"></script>
 <!-- Before schedule.js: its add-bar destinations read DCC.Whenever.LABEL at load. -->
 <script src="/public/js/task-queues.js"></script>
-<script src="/public/js/whenever.js?v=itinerary-one-line-1"></script>
+<script src="/public/js/whenever.js?v=focus-progress-1"></script>
 <!-- day-context.js: the one day-context + free-slot engine (window.DCC.getDayContext/findSlot); must load before state.js/schedule.js consume it -->
 <script src="/public/js/day-context.js?v=day-context-2"></script>
 <script src="/public/js/core-ui.js?v=core-ui-1"></script>
@@ -2190,7 +2204,7 @@
 <script src="/public/js/hold-action.js"></script>
 <script src="/public/js/itinerary-commute.js"></script>
 <script src="/public/js/itinerary-costs.js?v=ledger-2"></script>
-<script src="/public/js/schedule-tab.js?v=day-sketch-1"></script>
+<script src="/public/js/schedule-tab.js?v=focus-progress-1"></script>
 <script src="/public/js/schedule-zones.js?v=2"></script>
 <script src="/public/js/itinerary-calendar.js?v=calendar-zones-2"></script>
 <script src="/public/js/touch-drag.js"></script>
@@ -2242,6 +2256,7 @@
 <script src="/public/js/day-review.js?v=actual-helpers-1"></script>
 <script src="/public/js/actual-projection.js?v=task-workspace-nav-2"></script>
 <script src="/public/js/progress-actual.js"></script>
+<script src="/public/js/focus-progress.js?v=focus-progress-1"></script>
 <script src="/public/js/delegated.js?v=waiting-follow-up-1"></script>
 <script src="/public/js/pet-home.js"></script>
 <!-- pet-courier.js: the pet delivers new triage arrivals. Needs PetHome.identity
@@ -2269,7 +2284,7 @@
 <script src="/public/js/pomodoro.js"></script>
 <script src="/public/js/queue-layout.js"></script>
 <script src="/public/js/working-queue.js?v=day-sketch-1"></script>
-<script src="/public/js/side-drawers.js?v=off-the-clock-1"></script>
+<script src="/public/js/side-drawers.js?v=focus-progress-1"></script>
 <script src="/public/js/budget.js"></script>
 <script src="/public/js/reimbursements.js"></script>
 <script src="/public/js/mobile-shell.js?v=task-collections-1"></script>

@@ -1,0 +1,40 @@
+.itinerary-untimed-door{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:5px 12px;margin:0 0 6px;border:1px solid var(--queue-line);border-radius:24px;background:var(--queue-soft);color:var(--queue-ink);font-size:12px;font-weight:700}
+.itinerary-untimed-door.drag-over-block{outline:2px solid var(--queue-ink)}
+.day-focus{position:relative;min-width:0;margin:0 0 12px;padding:10px;border:1px solid var(--border);border-radius:9px;background:var(--card);color:var(--text);font-size:12px;line-height:1.4}
+.focus-header{display:flex;align-items:center;gap:8px;min-height:20px;margin-bottom:10px}
+.focus-header strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px}
+.focus-header>span{color:var(--text-muted);font-size:11px;white-space:nowrap}
+.focus-header strong:before{content:'';display:inline-block;width:6px;height:6px;margin-right:6px;border:2px solid var(--accent);border-radius:50%;vertical-align:middle}
+.focus-ruler{position:relative;height:22px;margin-bottom:6px;border-top:1px solid var(--border)}
+.focus-ruler:empty{display:none}
+.focus-block{position:absolute;top:0;bottom:0;box-sizing:border-box;padding:3px 4px;border-left:1px solid var(--text-muted);color:var(--text-muted);font-size:10px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.focus-block-tick{position:absolute;top:0;height:48px;border-left:1px solid var(--text-muted);z-index:3;pointer-events:none}
+.focus-block-tick time{position:absolute;top:48px;left:0;transform:translateX(-50%);font-size:10px;white-space:nowrap;color:var(--text-muted)}
+.focus-track-shell{position:relative}
+.focus-track{position:relative;height:12px;border-radius:3px;background:color-mix(in srgb,var(--text-muted) 10%,transparent)}
+.focus-track .focus-segment{position:absolute;top:0;height:100%;min-height:0;min-width:0;padding:0;border:0;border-radius:2px;background:var(--focus-color);cursor:pointer;z-index:1}
+.focus-track .is-planned{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--focus-color) 4px 6px);background-color:color-mix(in srgb,var(--focus-color) 12%,var(--card));z-index:2}
+.focus-track .is-overlap{opacity:var(--focus-plan-opacity)}
+.focus-track .focus-segment:focus-visible{outline:2px solid var(--text);outline-offset:2px;z-index:5}
+.focus-now{position:absolute;top:-5px;bottom:-5px;width:2px;background:#0075eb;z-index:4;pointer-events:none}
+.focus-now:before{content:'';position:absolute;top:-2px;left:-2px;width:6px;height:6px;border-radius:50%;background:#0075eb}
+.focus-now time{position:absolute;top:100%;left:0;padding-top:5px;transform:translateX(-50%);font-size:10px;white-space:nowrap;color:var(--accent-light)}
+.focus-now[hidden]{display:none}
+.focus-axis{display:flex;justify-content:space-between;margin-top:13px;font-size:10px;line-height:14px;color:var(--text-muted)}
+.focus-legend{display:flex;align-items:center;gap:10px;margin-top:6px;padding-right:60px;color:var(--text-muted);font-size:10px;line-height:14px}
+.focus-legend span{display:inline-flex;align-items:center;gap:4px}
+.focus-legend i{display:inline-block;width:12px;height:8px;background:var(--accent);border-radius:1px}
+.focus-legend .focus-plan-key{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--accent) 3px 5px)}
+.focus-legend .focus-now-key{width:2px;background:#0075eb}
+.focus-details:not([open]){position:absolute;right:10px;bottom:5px}
+.focus-details summary{min-height:24px;line-height:24px;text-align:right;font-size:11px;cursor:pointer;color:var(--text-muted)}
+.focus-details table{width:100%;margin-top:6px;border-collapse:collapse;text-align:left;font-size:12px;color:var(--text)}
+.focus-details th,.focus-details td{padding:5px 3px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.focus-block-details caption{text-align:left;padding-top:8px;color:var(--text-muted)}
+.focus-block-details[hidden]{display:none}
+.focus-detail-task{min-height:32px;padding:2px 0;border:0;background:transparent;color:var(--accent-light);font:inherit;text-align:left;cursor:pointer}
+.focus-note{margin:4px 0 0;color:var(--text-muted);font-size:11px}
+.focus-note:empty{display:none}
+.day-focus.is-empty :is(.focus-ruler,.focus-track-shell,.focus-axis,.focus-legend,.focus-details){display:none}
+#tasks-drawer #unscheduled-sub{margin:0;padding:0;border:0}
+@media(max-width:480px){.focus-details table{font-size:11px}.focus-details th:first-child{width:43%}}

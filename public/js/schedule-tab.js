@@ -28,8 +28,6 @@ function applyScheduleView(navState,prev){
   const timeline=document.getElementById("timeline");if(timeline)timeline.style.display="none";
   const listView=document.getElementById("list-view");
   const calendarView=document.getElementById("calendar-view");
-  const offClock=document.getElementById("unscheduled-sub");
-  if(offClock)offClock.hidden=schedView!=="list";
   if(listView)listView.style.display=schedView==="list"?"flex":"none";
   if(calendarView)calendarView.style.display=schedView==="calendar"?"block":"none";
   const viewChanged=!prev||prev.view!==nav.view||prev.page!==nav.page;
@@ -1897,6 +1895,37 @@ document.getElementById("day-progress-title")?.addEventListener("click",event=>{
 });
 window.addEventListener("dcc:work-session-changed",()=>buildProgress());
 
+// The compact itinerary view consumes the same evidence as the detailed view.
+function buildFocusProgress(dayItems,activity){
+  const F=window.DCC?.FocusProgress,A=window.DCC?.ActualProjection;
+  if(!F||!A)return;
+  const date=_schedViewDate(),zone=A.appTimeZone();
+  const now=DCC.ProgressActual.parts(new Date(),zone);
+  const planned=dayItems.filter(ev=>!ev.untimed&&!_isShellEv(ev)).map(ev=>({...ev,
+    startMin:DCC.TimeBlocks.minutes(ev.start,false),endMin:DCC.TimeBlocks.minutes(ev.end,true)}));
+  const timeBlocks=DCC.TimeBlocks.forDate((typeof __state!=="undefined"&&__state?.schedule?.timeBlocks)||
+    (typeof __state!=="undefined"&&__state?.schedule?.blocks)||[],date)
+    .map(block=>({...block,startMin:DCC.TimeBlocks.minutes(block.start,false),endMin:DCC.TimeBlocks.minutes(block.end,true)}));
+  const taskFor=span=>span.taskId?(scheduled.find(t=>t.id===span.taskId||t._blockId===span.taskId)||null):span;
+  const blockFor=span=>span.taskId&&window.blockStore?blockStore.get(span.taskId):null;
+  F.render({document,status:"ready",planned,activity,timeBlocks,nowMinute:now.date===date?now.minute:null,
+    clock:A.clock,minutes:A.minutes,bindTooltip:_bindProgressTooltip,
+    color:span=>{
+      const task=taskFor(span),p=blockFor(span)?.properties||{};
+      const ev=task||{type:p.type||"task",tags:p.tags||[]};
+      return (typeof taskTagColor==="function"&&taskTagColor(ev))||cfg(ev.type||"task").color;
+    },
+    openTask:span=>{
+      const task=taskFor(span),block=blockFor(span);
+      if(task&&typeof openAddModal==="function")return openAddModal(task.id,task.title);
+      if(block&&!block.deleted_at&&typeof openAddModal==="function")return openAddModal(block.properties?.local_id||block.id,span.title);
+      // Historical evidence survives a removed task and still has readable details.
+      const body=document.createElement("p");
+      body.textContent=(span.clockLabel||A.clock(span.startMin)+" to "+A.clock(span.endMin))+" · Tracked activity. The original task is unavailable.";
+      DCC.modal({title:span.title,body});
+    }});
+}
+
 
 // ======== PROGRESS ========
 const DAY_PROGRESS_VARIANT="quiet-axis";
@@ -1953,6 +1982,7 @@ function buildProgress(){
   track.setAttribute("aria-busy",String(_dayProgressStatus==="loading"));
   if(actualTrack)actualTrack.setAttribute("aria-busy",String(_dayProgressStatus==="loading"));
   if(!ready){
+    if(window.DCC?.FocusProgress)DCC.FocusProgress.render({document,status:_dayProgressStatus});
     if(_progressTooltipClose)_progressTooltipClose();
     track.replaceChildren();if(actualTrack)actualTrack.replaceChildren();
     delete track.dataset.date;delete track.dataset.startMin;delete track.dataset.endMin;
@@ -1971,6 +2001,7 @@ function buildProgress(){
   if(_progressTooltipClose)_progressTooltipClose();
   const dayItems=DCC.TaskModel.selectDayScoped(scheduled); // Unscheduled-everywhere rows aren't today's plan
   const activity=progressActualModel();
+  buildFocusProgress(dayItems,activity);
   const rangeItems=dayItems.concat(activity?activity.segments.map(s=>({start:s.startMin,end:s.endMin})):[]);
   const range=_progressRange(rangeItems,typeof __state!=="undefined"?__state:null);
   const ds=range.start,de=range.end,tot=range.total;
