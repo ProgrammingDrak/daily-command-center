@@ -407,7 +407,23 @@
     if(completionButton&&typeof opts.onComplete==="function"){
       if(done)completionButton.addEventListener("click",function(e){e.stopPropagation();opts.onComplete(e,ev);});
       else if(typeof W("bindQuickCompleteControl")==="function"){
-        W("bindQuickCompleteControl")(completionButton,function(){opts.onComplete(null,ev);},
+        // Show the tap on this row first, then run the completion after the paint.
+        // The completion rebuilds the whole list, which is too slow to wait for.
+        var quickComplete=function(){
+          var afterPaint=window.DCC&&window.DCC.afterPaint;
+          if(opts.completionBlocked||typeof afterPaint!=="function"){opts.onComplete(null,ev);return;}
+          if(el.classList.contains("is-completing"))return;
+          el.classList.add("is-completing");
+          afterPaint(function(){
+            try{opts.onComplete(null,ev);}
+            finally{
+              // A completed row is replaced by the render. A row that is still here
+              // was refused or opened a dialog, so it goes back to normal.
+              afterPaint(function(){afterPaint(function(){if(el.isConnected)el.classList.remove("is-completing");});});
+            }
+          });
+        };
+        W("bindQuickCompleteControl")(completionButton,quickComplete,
           typeof opts.onCompleteWithNotes==="function"?function(){opts.onCompleteWithNotes(ev);}:function(){opts.onComplete(null,ev);});
       }else completionButton.addEventListener("click",function(e){e.stopPropagation();opts.onComplete(e,ev);});
     }

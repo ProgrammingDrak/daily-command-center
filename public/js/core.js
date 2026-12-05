@@ -26,6 +26,20 @@
       .replace(/'/g, "&#39;");
   };
 
+  // ── afterPaint ─────────────────────────────────────────
+  // Run `fn` after the browser has painted the current frame. A tap handler
+  // makes its cheap visual change first (a class on the row), then puts the
+  // heavy work here, so the tap shows a result in one frame even when the
+  // work that follows rebuilds a large list. The timer covers a hidden tab,
+  // where animation frames do not run.
+  DCC.afterPaint = function afterPaint(fn) {
+    let ran = false;
+    const run = function () { if (ran) return; ran = true; fn(); };
+    if (typeof requestAnimationFrame !== "function") { setTimeout(run, 0); return; }
+    requestAnimationFrame(function () { setTimeout(run, 0); });
+    setTimeout(run, 120);
+  };
+
   // ── icons ──────────────────────────────────────────────────────────────
   // Inline SVG glyphs shared by more than one surface. The calendar was copied
   // verbatim into schedule-tab.js and itinerary-card.js, and the catch-up modals

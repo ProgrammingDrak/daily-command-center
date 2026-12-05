@@ -1275,6 +1275,10 @@
   .src-jump.origin:hover{background:var(--waiting-bg)}
   .it-list-item.done{opacity:0.62}
   .it-list-item.done .ttl{text-decoration:line-through}
+  /* Immediate result of a tap on the complete control, shown before the list is rebuilt. */
+  .it-list-item.is-completing{opacity:0.5}
+  .it-list-item.is-completing .ttl{text-decoration:line-through}
+  .it-list-item.is-completing .it-list-check{color:var(--green,#10b981)}
   /* Completed top-level rows shrink + grey in place (inline, in their schedule
      slot) instead of moving to a bottom Done section: hide the meta line, the
      action buttons, and the color bar so each is a slim struck-through line.
