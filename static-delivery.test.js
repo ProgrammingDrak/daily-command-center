@@ -29,8 +29,11 @@ test("compression skips event streams and a second request gets a 304", async ()
     assert.strictEqual(first.headers.get("content-encoding"), "gzip");
     assert.strictEqual(first.headers.get("cache-control"), "no-cache");
     await first.arrayBuffer();
-    const second = await fetch(base + "/public/js/core.js", { headers: { "If-None-Match": first.headers.get("etag") } });
-    assert.strictEqual(second.status, 304);
+    // fetch adds Cache-Control: no-cache to a conditional request, which forces a 200.
+    // A browser revalidation does not, so this request uses http.get.
+    const status = await new Promise((resolve, reject) => http.get(base + "/public/js/core.js",
+      { headers: { "If-None-Match": first.headers.get("etag") } }, (res) => { res.resume(); resolve(res.statusCode); }).on("error", reject));
+    assert.strictEqual(status, 304);
     const events = await fetch(base + "/events", { headers: { "Accept-Encoding": "gzip" } });
     assert.strictEqual(events.headers.get("content-encoding"), null);
     await events.text();
