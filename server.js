@@ -158,6 +158,16 @@ const sessionOptions = {
 if (!LOCAL_AUTH_ENABLED) {
   sessionOptions.store = new pgSession({ pool: pool, tableName: "session", createTableIfMissing: true, pruneSessionInterval: 15 * 60 });
 }
+// Compress text responses. Event streams stay uncompressed: compression buffers
+// them, and a live channel must send each event at once.
+const compression = require("compression");
+app.use(compression({ filter: (req, res) => !String(res.getHeader("Content-Type") || "").includes("text/event-stream") && compression.filter(req, res) }));
+// Files under /public need no account (see isPublicRoute), so they are served
+// before the session step and never touch the session store. The browser keeps
+// them and revalidates each one with its ETag: an unchanged file costs a 304,
+// a deployed change is picked up on the next load.
+const publicStatic = express.static(path.join(PROJECT_DIR, "public"), { etag: true, lastModified: true, setHeaders: (res) => { res.setHeader("Cache-Control", "no-cache"); } });
+app.use("/public", publicStatic);
 app.use(session(sessionOptions));
 
 // Isolated OAuth/MCP boundary: bearer tokens here never enter the legacy service gate.
@@ -1032,7 +1042,6 @@ app.get("/public/js/app-config.js", (req, res) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.send(`window.DCC_APP_TIME_ZONE=${JSON.stringify(APP_TIME_ZONE)};window.DCC_DELTA_SYNC_ENABLED=${process.env.DCC_DELTA_SYNC_ENABLED === "0" ? "false" : "true"};window.DCC_ACCOUNT_CONTEXT=${JSON.stringify(req.session.userId && req.workspaceId ? { userId: Number(req.session.userId), workspaceId: req.workspaceId } : null)};`);
 });
-app.use("/public", express.static(path.join(PROJECT_DIR, "public"), { etag: false, lastModified: false, setHeaders: (res) => { res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate"); res.setHeader("Pragma", "no-cache"); } }));
 
 // Calendar meetings -> durable task blocks (see meeting-materializer.js).
 const meetingMaterializer = require("./meeting-materializer")({
