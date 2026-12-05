@@ -159,7 +159,14 @@ test(
     assert.ok(tools.includes("dcc_itinerary"));
     assert.ok(tools.includes("dcc_itinerary_write"));
     assert.ok(tools.includes("dcc_calendar_events"));
+    const { instructions } = (await rpc("initialize")).body.result;
+    assert.match(instructions, /Name each task for what the person will do at the destination/);
+    assert.match(instructions, /Attach travel as Commute legs on that same task/);
+    assert.match(instructions, /intermediate stop its own task only when the person intends to do something there/);
     const schemas = (await rpc("tools/list")).body.result.tools;
+    for (const name of ["dcc_tasks", "dcc_itinerary", "dcc_itinerary_write"]) {
+      assert.match(schemas.find((entry) => entry.name === name).description, /Attach travel as Commute legs/);
+    }
     const fileTool = schemas.find((entry) => entry.name === "dcc_attach_chat_file");
     assert.deepEqual(fileTool._meta["openai/fileParams"], ["file"]);
     assert.deepEqual(fileTool.securitySchemes, [{ type: "oauth2", scopes: ["dcc.files.write"] }]);
@@ -173,6 +180,109 @@ test(
       input: { title, date, start, end, timeZone, ...extra },
       ...options
     });
+    const commuteDate = "2033-02-17";
+    const writeItinerary = (args) => tool("dcc_itinerary_write", args);
+    const readActivity = async (id) =>
+      (await tool("dcc_itinerary", { id, viewingZone: timeZone })).structuredContent.activity;
+    const addLeg = (activity, sourceEventId, input) => ({
+      action: "add_commute_leg",
+      id: activity.id,
+      expectedVersion: activity.version,
+      sourceEventId,
+      input
+    });
+    const createDestination = async (title, start, end, detail) => {
+      const request = create(title, start, end, { date: commuteDate, detail });
+      const result = await writeItinerary(request);
+      assert.equal(result.structuredContent?.saveStatus, "verified_saved", JSON.stringify(result));
+      return result.structuredContent.activity;
+    };
+    const bucEes = await createDestination("Stop at Buc-ee’s", "09:00", "09:30", "Pick up snacks.");
+    const car = addLeg(bucEes, "fixture-bucees-drive", { mode: "Car" });
+    const carResults = await Promise.all([writeItinerary(car), writeItinerary(car)]);
+    assert.equal(carResults[0].structuredContent?.saveStatus, "verified_saved");
+    assert.deepEqual(carResults[1].structuredContent, carResults[0].structuredContent);
+    assert.deepEqual(
+      (await tool("dcc_itinerary", { date: commuteDate, viewingZone: timeZone })).structuredContent.activities.map(
+        ({ title, incomingCommute }) => [title, incomingCommute.map(({ mode, minutes }) => [mode, minutes])]
+      ),
+      [["Stop at Buc-ee’s", [["Car", null]]]]
+    );
+    assert.equal((await readActivity(bucEes.id)).detail, "Pick up snacks.");
+    assert.equal((await readActivity(bucEes.id)).startAt, bucEes.startAt);
+    assert.equal((await readActivity(bucEes.id)).endAt, bucEes.endAt);
+
+    const hotel = await createDestination("Check in at the hotel", "19:00", "19:30", "Ask about breakfast.");
+    const hotelRow = await ctx.blockDB.getBlock(hotel.id);
+    const ticket = { kind: "Reservation", id: crypto.randomUUID(), filename: "fixture.pdf" };
+    await ctx.blockDB.updateBlock(hotel.id, {
+      properties: {
+        ...hotelRow.properties,
+        commuteEndpoints: { origin: "Fixture private pickup", destination: "Fixture hotel" },
+        incomingCommute: [{ mode: "Plane", minutes: 85, notes: "First flight", assets: [ticket] }]
+      }
+    });
+    await ctx.blockDB.createBlock({
+      id: "fixture-hotel-recorded-time", type: "time_entry", workspace_id: "ws-1", user_id: 1, date: commuteDate,
+      properties: { blockId: hotel.id, start: "19:06", end: "19:17", durSec: 660 }
+    });
+    const actualTime = await ctx.blockDB.getTaskTimeEntries(hotel.id, "ws-1");
+    assert.equal(actualTime.length, 1);
+    const history = await ctx.blockDB.getOperations(hotel.id);
+    const beforeLegs = await ctx.blockDB.getBlock(hotel.id);
+    const secondFlight = addLeg(await readActivity(hotel.id), "fixture-second-flight", { mode: "Plane", notes: "Connection" });
+    const secondResult = (await writeItinerary(secondFlight)).structuredContent;
+    const walk = addLeg(secondResult.activity, "fixture-hotel-walk", { mode: "Walk", minutes: 15 });
+    const thirdResult = (await writeItinerary(walk)).structuredContent;
+    const editFlight = {
+      action: "edit_commute_leg",
+      id: hotel.id,
+      expectedVersion: thirdResult.activity.version,
+      sourceEventId: "fixture-edit-second-flight",
+      input: { legIndex: 1, minutes: 125 }
+    };
+    const editResult = (await writeItinerary(editFlight)).structuredContent;
+    assert.equal(editResult.saveStatus, "verified_saved");
+    assert.deepEqual((await writeItinerary(editFlight)).structuredContent, editResult);
+    assert.deepEqual((await writeItinerary(secondFlight)).structuredContent, secondResult);
+    const hotelPlan = await readActivity(hotel.id);
+    assert.deepEqual(hotelPlan.incomingCommute, [
+      beforeLegs.properties.incomingCommute[0],
+      { ...secondResult.activity.incomingCommute[1], minutes: 125 },
+      thirdResult.activity.incomingCommute[2]
+    ]);
+    assert.deepEqual(hotelPlan.incomingCommute.map(({ mode, minutes }) => [mode, minutes]), [
+      ["Plane", 85], ["Plane", 125], ["Walk", 15]
+    ]);
+    const { incomingCommute, ...otherProperties } = (await ctx.blockDB.getBlock(hotel.id)).properties;
+    const { incomingCommute: firstFlight, ...originalProperties } = beforeLegs.properties;
+    assert.deepEqual(otherProperties, originalProperties);
+    assert.deepEqual(incomingCommute[0], firstFlight[0]);
+    assert.deepEqual(await ctx.blockDB.getTaskTimeEntries(hotel.id, "ws-1"), actualTime);
+    const savedHistory = await ctx.blockDB.getOperations(hotel.id);
+    assert.equal(savedHistory.length, history.length + 3);
+    assert.deepEqual(savedHistory.slice(3), history);
+    const staleFlight = await writeItinerary({ ...editFlight, sourceEventId: "fixture-stale-flight" });
+    assert.equal(JSON.parse(staleFlight.content[0].text).code, "conflict");
+
+    for (const [workspace, user] of [["ws-2", 2], ["ws-1", 3]]) {
+      const id = "fixture-foreign-commute-" + user;
+      await ctx.blockDB.createBlock({
+        id, type: "block", workspace_id: workspace, user_id: user, date: commuteDate,
+        properties: { title: "Foreign fixture", kind: "task", local_id: id, incomingCommute }
+      });
+      const foreign = await ctx.blockDB.getBlock(id);
+      const blockedRead = await tool("dcc_itinerary", { id });
+      const blockedWrite = await writeItinerary(addLeg(
+        { id, version: require("./lib/task-reconciliation").version(foreign) }, id, { mode: "Car" }
+      ));
+      for (const denied of [blockedRead, blockedWrite]) {
+        assert.equal(JSON.parse(denied.content[0].text).code, "not_found");
+        assert.equal(denied.structuredContent, undefined);
+      }
+      assert.deepEqual((await ctx.blockDB.getBlock(id)).properties, foreign.properties);
+    }
+
     const trip = [
       ["Hiroshima Station", "08:30", "09:00"],
       ["JR Sanyō Line to Miyajimaguchi", "09:00", "09:30"],
@@ -479,6 +589,7 @@ test(
     assert.ok(tools.includes("dcc_files"));
     assert.ok(!tools.includes("dcc_calendar_events"));
     assert.equal((await rpc("tools/call", "dcc_itinerary_write", trainRequest)).status, 403);
+    assert.equal((await rpc("tools/call", "dcc_itinerary_write", car)).status, 403);
     const denied = await rpc("tools/call", "dcc_tasks", {
       action: "create",
       sourceEventId: "not-authorized",
