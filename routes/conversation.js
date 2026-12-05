@@ -8,6 +8,7 @@ const { createConversationStore } = require("../conversation-store");
 const M = require("../lib/conversation-model");
 const researchMcp = require("../lib/research-mcp");
 const wishlistMcp = require("../lib/wishlist-mcp");
+const chatTools = require("../lib/chat-control-tools");
 const { createProjectStore } = require("../project-store");
 const envelope = {
   sourceEventId: {
@@ -20,7 +21,7 @@ const envelope = {
 const tools = [
   ...wishlistMcp.tools,
   ...researchMcp.tools,
-  ...require("../lib/chat-control-tools").tools,
+  ...chatTools.tools,
   {
     name: "dcc_save_someday_idea",
     description: "Save a task to DCC Someday on explicit request. Given a link or location, look up the idea when possible, give it an actionable title, retain the original link, and add a verified venue/neighborhood and a short planning note when available. Leave unknown details blank; ask if an ambiguous place materially changes the idea. Use existing user-provided tags such as With Fae when requested. Do not assign a date. Reuse sourceEventId on retry.",
@@ -327,7 +328,7 @@ const scopeFor = (name) => researchMcp.scopeFor(name) || wishlistMcp.scopeFor(na
   name === "dcc_attach_chat_file" ? "dcc.files.write" :
   name === "dcc_itinerary_write" ? "dcc.itinerary.write" :
   name === "dcc_calendar_events" ? ["dcc.read", "dcc.calendar.read"] :
-  require('../lib/chat-control-tools').categoryFor[name] ? `dcc.${require('../lib/chat-control-tools').categoryFor[name]}.read` :
+  chatTools.categoryFor[name] ? `dcc.${chatTools.categoryFor[name]}.read` :
   name === 'dcc_connection_status' ? permissions.scopes :
   name === "dcc_current_activity" ? ["dcc.read", "dcc.activity.read"] :
   name === "dcc_work" ? ["dcc.work", "dcc.queue.write", "dcc.activity.write"] :
@@ -539,7 +540,8 @@ module.exports = function mount(app, ctx, config = {}) {
           capabilities: { tools: { listChanged: false }, ...(events ? { events: {} } : {}) },
           serverInfo: { name: "dcc-account", version: "0.1.0" },
           instructions:
-            "Resolve existing tasks before acting. Only explicit user start/pause/done/correction instructions authorize activity changes. Preserve unknown time and plan versus actual. For explicit completion use dcc_complete_task after reading the canonical task/version. For meaningful progress, summarize accomplishments and remaining scope with dcc_reconcile_task step_done, keeping the goal open. At existing morning/evening reviews call dcc_completion_review and offer its choices without inferring completion. Confirm reconciliation with dcc_reconciliation_receipt; only verified_saved means saved."
+            "Resolve existing tasks before acting. Only explicit user start/pause/done/correction instructions authorize activity changes. Preserve unknown time and plan versus actual. For explicit completion use dcc_complete_task after reading the canonical task/version. For meaningful progress, summarize accomplishments and remaining scope with dcc_reconcile_task step_done, keeping the goal open. At existing morning/evening reviews call dcc_completion_review and offer its choices without inferring completion. Confirm reconciliation with dcc_reconciliation_receipt; only verified_saved means saved. " +
+            chatTools.commuteRule
         });
       if (b.method === "ping") return reply({});
       if (events && ["events/list", "events/subscribe", "events/unsubscribe"].includes(b.method)) {
@@ -580,7 +582,7 @@ module.exports = function mount(app, ctx, config = {}) {
         let result;
         if (researchMcp.scopeFor(name)) result = await researchMcp.run(ctx, name, args, identity);
         if (wishlistMcp.scopeFor(name)) result = await wishlistMcp.run(ctx, name, args, identity);
-        const category = require('../lib/chat-control-tools').categoryFor[name];
+        const category = chatTools.categoryFor[name];
         if (name === 'dcc_connection_status') result = {accountId:identity.userId,workspaceId:identity.workspaceId,status:'verified',permissions:permissions.categories.map(c=>({category:c.id,level:permissions.level(identity.scopes,c.id)})),legacyScopes:identity.scopes.filter(s=>permissions.legacy.includes(s))};
         if (category && name !== 'dcc_time_records') {
           control ||= require('../chat-control-store').createChatControlStore(ctx);

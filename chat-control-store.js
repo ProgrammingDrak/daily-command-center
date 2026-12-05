@@ -1,9 +1,11 @@
+const { randomUUID } = require("node:crypto");
 const M = require("./lib/conversation-model");
 const { version, confirmCompletion } = require("./lib/task-reconciliation");
 const { isBlockDone } = require("./lib/task-timing");
 const { isLibraryTask, createProjectStore } = require("./project-store");
 const { lockWorkspaceSchedule, originMarker } = require("./lib/reschedule");
 const Itinerary = require("./lib/itinerary-schedule");
+const { commuteModes } = require("./lib/chat-control-tools");
 const Review = require("./lib/review-tomorrow");
 const TaskTypes = require("./public/js/task-types");
 const Zones = require("./public/js/schedule-zones");
@@ -794,6 +796,17 @@ function createChatControlStore(ctx) {
     return b.type === "block" && foldsIntoItinerary(b) && !b.properties.retiredContainerHidden;
   }
 
+  async function itineraryTask(q, id, actor) {
+    const b = await row(q, id, actor, false, "Activity not found");
+    if (!itineraryEligible(b) || (Itinerary.calendarOwned(b) && !canReadCalendar(actor)))
+      throw M.fail("Activity not found", 404);
+    return b;
+  }
+
+  function commuteLegs(b) {
+    return Array.isArray(b.properties.incomingCommute) ? b.properties.incomingCommute : [];
+  }
+
   async function itineraryRows(q, actor, start, end) {
     const rows = await db.getBlocksByDateRange(
       Zones.shiftDate(start, -2),
@@ -821,18 +834,27 @@ function createChatControlStore(ctx) {
       timeZone: times?.fixed ? p.scheduleInstant.zone : null,
       fixedCommitment: fixedCommitment(b) || Itinerary.calendarOwned(b),
       calendarOwned: Itinerary.calendarOwned(b),
-      travel: p.itineraryTravel || null
+      travel: p.itineraryTravel || null,
+      incomingCommute: commuteLegs(b)
     };
   }
 
   async function itineraryRead(args, actor) {
     need(actor, "dcc.itinerary.read");
     await authorize(pool, actor);
-    fields(args, ["date", "endDate", "viewingZone", "offset"]);
-    const { date, endDate = date, viewingZone = appZone, offset = 0 } = args;
+    fields(args, ["id", "date", "endDate", "viewingZone", "offset"]);
+    const { id, date, endDate = date, viewingZone = appZone, offset = 0 } = args;
+    if (!Zones.validZone(viewingZone)) throw M.fail("Provide an IANA viewing timezone");
+    if (id !== undefined) {
+      if (["date", "endDate", "offset"].some((field) => Object.hasOwn(args, field)))
+        throw M.fail("Provide either an activity ID or a date range");
+      const b = await itineraryTask(pool, id, actor);
+      if (!b.date && !has(actor, "dcc.tasks.read")) throw M.fail("Activity not found", 404);
+      const [activity] = await effective(pool, [b], actor);
+      return { activity: itineraryEntry(activity, viewingZone) };
+    }
     if (!Zones.validDate(date) || !Zones.validDate(endDate) || endDate < date || endDate > Zones.shiftDate(date, 62))
       throw M.fail("Provide a date range of up to 63 days");
-    if (!Zones.validZone(viewingZone)) throw M.fail("Provide an IANA viewing timezone");
     if (!Number.isSafeInteger(offset) || offset < 0) throw M.fail("Invalid offset");
     const rows = await itineraryRows(pool, actor, date, endDate);
     const first = Zones.dayWindow(date, viewingZone).start;
@@ -869,9 +891,46 @@ function createChatControlStore(ctx) {
     };
   }
 
+  async function writeCommuteLeg(args, actor) {
+    fields(args, ["action", "id", "expectedVersion", "sourceEventId", "input"]);
+    const add = args.action === "add_commute_leg";
+    const input = fields(args.input, add ? ["mode", "minutes", "notes"] : ["legIndex", "mode", "minutes", "notes"]);
+    const { legIndex, ...changes } = input;
+    if ((add || changes.mode !== undefined) && !commuteModes.includes(changes.mode))
+      throw M.fail("Provide a valid commute mode");
+    if (changes.minutes !== undefined && changes.minutes !== null &&
+        (!Number.isInteger(changes.minutes) || changes.minutes < 1 || changes.minutes > 1440))
+      throw M.fail("Provide commute minutes from 1 to 1440, or null if unknown");
+    if (changes.notes !== undefined && (typeof changes.notes !== "string" || changes.notes.length > 4000))
+      throw M.fail("Invalid commute notes");
+    if (!add && (!Number.isSafeInteger(legIndex) || legIndex < 0 || !Object.keys(changes).length))
+      throw M.fail("Provide a legIndex and at least one field to edit");
+    return once({ ...args, tool: "itinerary" }, actor, async (q) => {
+      const b = await itineraryTask(q, args.id, actor);
+      if (!b.date && (!has(actor, "dcc.tasks.read") || !has(actor, "dcc.tasks.write")))
+        throw M.fail("Activity not found", 404);
+      if (Itinerary.calendarOwned(b)) throw M.fail("Change this event in its source calendar", 409);
+      checkVersion(b, args.expectedVersion);
+      if (await seriesFor(q, b, actor)) need(actor, "dcc.repeats.write");
+      const [activity] = await effective(q, [b], actor);
+      if (activity.effectiveDone) throw M.fail("Completed activities retain their recorded plan", 409);
+
+      const legs = [...commuteLegs(b)];
+      if (add) {
+        legs.push({ id: randomUUID(), minutes: null, assets: [], ...changes });
+      } else {
+        if (!legs[legIndex]) throw M.fail("Commute leg not found", 404);
+        legs[legIndex] = { ...legs[legIndex], ...changes };
+      }
+      const saved = await db.updateBlock(b.id, { properties: { ...b.properties, incomingCommute: legs } }, q);
+      return { activity: itineraryEntry(saved, saved.properties.scheduleInstant?.zone || appZone) };
+    });
+  }
+
   async function itineraryWrite(args, actor) {
     need(actor, "dcc.itinerary.read");
     need(actor, "dcc.itinerary.write");
+    if (["add_commute_leg", "edit_commute_leg"].includes(args.action)) return writeCommuteLeg(args, actor);
     fields(args, ["action", "id", "expectedVersion", "sourceEventId", "input", "allowOverlapWith", "moveFixed"]);
     if (!["create", "update", "schedule"].includes(args.action)) throw M.fail("Unsupported itinerary action", 422);
     const input = fields(args.input, [
@@ -924,13 +983,11 @@ function createChatControlStore(ctx) {
       }
       let b;
       if (args.action !== "create") {
-        b = await row(q, args.id, actor, false, "Activity not found");
-        if (!itineraryEligible(b)) throw M.fail("Activity not found", 404);
+        b = await itineraryTask(q, args.id, actor);
         if (!b.date) {
           if (args.action !== "schedule" || !has(actor, "dcc.tasks.read") || !has(actor, "dcc.tasks.write"))
             throw M.fail("Activity not found", 404);
         }
-        if (Itinerary.calendarOwned(b) && !canReadCalendar(actor)) throw M.fail("Activity not found", 404);
         checkVersion(b, args.expectedVersion);
         if (Itinerary.calendarOwned(b)) throw M.fail("Change this event in its source calendar", 409);
         if (await seriesFor(q, b, actor)) need(actor, "dcc.repeats.write");

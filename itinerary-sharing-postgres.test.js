@@ -28,7 +28,9 @@ test("day links persist, scope guest data and preserve nested contributions", {
   try {
     for (const [id,date,publicVisibility] of [["coffee",day,"public"],["private",day,"private"],["next",next,"public"]]) {
       await db.blockDB.createBlock({id,type:"block",workspace_id:"ws-1",user_id:1,date,
-        properties:{title:id,local_id:id,kind:"task",type:"task",start:"09:00",publicVisibility,detail:"private notes"}});
+        properties:{title:id,local_id:id,kind:"task",type:"task",start:"09:00",publicVisibility,detail:"private notes",
+          commuteEndpoints:{origin:"Fixture private home",destination:"Coffee shop"},
+          incomingCommute:[{mode:"Car",minutes:null,notes:"From Fixture private garage"}]}});
     }
     server = await serve();
     const request = (url,method="GET",body,user) => fetch(server.base+url,{method,
@@ -49,6 +51,7 @@ test("day links persist, scope guest data and preserve nested contributions", {
     const initial=await read();
     assert.deepEqual(initial.stops.map(task=>task.id),["coffee"]);
     assert.equal(JSON.stringify(initial).includes("private notes"),false);
+    assert.doesNotMatch(JSON.stringify(initial),/Fixture private|commuteEndpoints|incomingCommute/);
     const contribute=(action,extra={})=>request(api+"/contributions","POST",{action,blockId:"coffee",name:"Guest",text:"Hello",...extra});
     assert.equal((await contribute("comment",{blockId:"private"})).status,409);
     assert.equal((await contribute("comment",{blockId:"next"})).status,409);
