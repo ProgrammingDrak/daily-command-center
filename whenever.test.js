@@ -214,11 +214,11 @@ test("the header is one capsule with All Tasks and Someday", () => {
   assert.match(header, /id="waiting-pill-nav"[^>]*aria-controls="tasks-drawer"/);
   assert.doesNotMatch(header, /id="unscheduled-pill-nav"/);
   const itinerary = html.slice(html.indexOf('id="tab-schedule"'), html.indexOf('id="list-view"'));
-  // Off the Clock's toggle lives on the one-line Day Progress bar; both it and the
-  // section head stay drop targets for unscheduling a task.
-  assert.match(itinerary, /id="unscheduled-sub"[\s\S]*data-placement="unplanned"[\s\S]*id="off-the-clock-content"/);
+  // Off the Clock shares the task modal, with a drop-target door above the itinerary.
+  assert.doesNotMatch(itinerary, /id="unscheduled-sub"/);
+  assert.match(itinerary, /id="off-the-clock-toggle"[^>]*data-placement="unplanned"[^>]*aria-haspopup="dialog"[^>]*aria-controls="tasks-drawer"/);
   const toolbar = html.slice(html.indexOf('id="it-toolbar"'), html.indexOf('id="it-toolbar-list"'));
-  assert.match(toolbar, /data-placement="unplanned"[\s\S]*id="off-the-clock-toggle"[^>]*aria-controls="off-the-clock-content"/);
+  assert.doesNotMatch(toolbar, /off-the-clock|Off the Clock/);
   assert.match(header, /id="whenever-pill-nav"[^>]*aria-controls="tasks-drawer"/);
   assert.match(header, /id="someday-pill-nav"[^>]*aria-controls="tasks-drawer"/);
   for (const id of ["triage-pill-nav-count", "waiting-pill-nav-count", "whenever-pill-nav-count",
@@ -231,7 +231,9 @@ test("the header is one capsule with All Tasks and Someday", () => {
   // explains itself.
   const drawer = html.slice(html.indexOf('id="tm-whenever-section"'));
   assert.ok(drawer.indexOf('id="triage-sub"') < drawer.indexOf('id="whenever-sub"'));
-  assert.doesNotMatch(drawer, /id="unscheduled-sub"/);
+  assert.ok(drawer.indexOf('id="triage-sub"') < drawer.indexOf('id="unscheduled-sub"'));
+  assert.ok(drawer.indexOf('id="unscheduled-sub"') < drawer.indexOf('id="whenever-sub"'));
+  assert.match(drawer, /id="unscheduled-sub"[\s\S]*data-placement="unplanned"[\s\S]*id="off-the-clock-content"/);
   assert.match(drawer, /aria-describedby="triage-queue-tip"[\s\S]*role="tooltip" id="triage-queue-tip">[^<]*automated sweeps/i);
   assert.match(drawer, /aria-describedby="whenever-tip"[\s\S]*role="tooltip" id="whenever-tip">[^<]*free minute/i);
   // Loaded after task-model.js (it reads the stage there) and before schedule.js
@@ -384,7 +386,13 @@ test("the Triage drawer counts canonical sweep rows without inheriting the legac
 test("the Triage door opens its half, and the legacy source loader stays registered for other views", () => {
   const src = fs.readFileSync(require.resolve("./public/js/whenever.js"), "utf8");
   const open = src.slice(src.indexOf("function open(half)"), src.indexOf("function setTheme("));
-  assert.match(open, /half === "triage" \? half : "whenever"/);
+  const opened = [], calls = [];
+  const context = { build: () => calls.push("build"), window: { openTaskQueue: kind => { calls.push("open"); opened.push(kind); } } };
+  vm.createContext(context);
+  vm.runInContext(open, context);
+  for (const kind of ["triage", "unscheduled", "whenever", "invalid"]) context.open(kind);
+  assert.deepEqual(opened, ["triage", "unscheduled", "whenever", "whenever"]);
+  assert.deepEqual(calls, ["build", "open", "build", "open", "build", "open", "build", "open"], "refresh the viewed day's rows before opening a queue");
   assert.match(src, /getElementById\("triage-pill-nav"\);\s*if \(triageSeg\) triageSeg\.addEventListener\("click", \(\) => open\("triage"\)\);/);
   // Preserve the source loader for legacy surfaces. It no longer drives this drawer.
   const features = fs.readFileSync(require.resolve("./public/js/features.js"), "utf8");
