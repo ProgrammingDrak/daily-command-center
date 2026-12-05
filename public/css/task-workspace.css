@@ -430,3 +430,15 @@ body[data-nav-view="calendar"] :is(.it-toolbar-offclock, .it-toolbar-list) { dis
 @media (max-width: 900px) {
   .it-toolbar-brief-daily, .it-toolbar-offclock .time-block-chevron { display: none; }
 }
+
+/* ── Phones: one compact header ──
+   The bottom bar and its More sheet carry page navigation and All Photos
+   (mobile-shell.js), so the page row and the photo button leave the header.
+   Queue doors go on one line. This block is last so that it wins the cascade. */
+@media (max-width: 760px) {
+  .header.dcc-topbar { padding-block: 2px; }
+  .header.dcc-topbar > .dcc-pages { display: none; }
+  .task-view-bar > #completion-photo-gallery { display: none; }
+  .task-view-bar .queue-seg { flex-direction: row; gap: 4px; min-height: 36px; }
+  .task-view-bar .queue-seg > span:first-child { white-space: nowrap; }
+}

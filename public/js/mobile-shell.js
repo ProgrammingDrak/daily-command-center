@@ -76,14 +76,19 @@
   // ---- "More" action sheet ---------------------------------------------------
 
   // Overflow content tabs (not surfaced directly in the bottom bar).
+  // On a phone the header has no page row, so every page is listed here.
   const MORE_TABS = [
     { label:"Budget", tab:"budget" },
-    { label:"Workouts & meals", tab:"activity" }
+    { label:"Workouts & meals", tab:"activity" },
+    { label:"Research & Ideas", href:"/research" },
+    { label:"Places", href:"/places" },
+    { label:"Library", href:"/library" }
   ];
 
   // Owner actions: each row triggers the existing header element's own handler,
   // so there is no duplicated logic. `find` returns the live source element.
   const MORE_ACTIONS = [
+    { label:"All Photos",       icon:"🖼", find(){ return byId("completion-photo-gallery"); } },
     { label:"Admin",            icon:"⚙", find(){ return document.querySelector('a.admin-link[href="/admin"]'); } },
     { label:"Sticky Notes",     icon:"📌", find(){ return byId("sn-open-btn"); } },
     { label:"Anytime",          icon:"💧", find(){ return byId("anytime-dock"); } },
@@ -136,7 +141,7 @@
     navTitle.textContent = "Views";
     sheet.appendChild(navTitle);
     MORE_TABS.forEach(t => {
-      sheet.appendChild(makeMoreRow(t.label, "📄", () => activateTab(t.tab)));
+      sheet.appendChild(makeMoreRow(t.label, "📄", () => { if(t.href) window.location.assign(t.href); else activateTab(t.tab); }));
     });
 
     const divider = document.createElement("div");

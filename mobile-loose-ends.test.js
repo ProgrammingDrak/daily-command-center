@@ -25,3 +25,12 @@ test("the queue capsule takes one touch-sized row on mobile, every door label ov
   assert.match(mobileShell, /\.date-nav \.queue-seg\{[^}]*flex:1 1 auto;[^}]*flex-direction:column;[^}]*min-height:48px/);
   assert.doesNotMatch(mobileShell, /\.waiting-pill-nav\{/, "Waiting is a door in the capsule now, not its own pill");
 });
+
+test("phone header has no page row; the More sheet lists every page and All Photos", () => {
+  const css = fs.readFileSync(path.join(__dirname, "public/css/task-workspace.css"), "utf8");
+  const block = css.slice(css.lastIndexOf("@media (max-width: 760px)"));
+  assert.match(block, /\.header\.dcc-topbar > \.dcc-pages \{ display: none; \}/);
+  assert.match(block, /#completion-photo-gallery \{ display: none; \}/);
+  const shell = fs.readFileSync(path.join(__dirname, "public/js/mobile-shell.js"), "utf8");
+  for (const page of ['tab:"budget"', 'tab:"activity"', 'href:"/research"', 'href:"/places"', 'href:"/library"', 'label:"All Photos"']) assert.ok(shell.includes(page), page);
+});
