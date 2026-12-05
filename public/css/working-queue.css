@@ -320,6 +320,9 @@
 .wq-row-main { display:flex; align-items:center; gap:10px; padding:8px 10px; min-height:64px; }
 .wq-card .wq-complete { flex:none; width:44px; height:44px; border-radius:50%; border:2px solid #f5c242; background:transparent; color:#f5c242; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; padding:0; }
 .wq-card .wq-complete:active, .wq-card .wq-complete.is-holding { background:rgba(245,194,66,.16); }
+/* Immediate result of a tap on the complete control, shown before the queue is rebuilt. */
+.wq-card.is-completing { opacity:.5; }
+.wq-card.is-completing .ttl { text-decoration:line-through; }
 .wq-row-hit { flex:1; min-width:0; min-height:44px; display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; background:none; border:0; padding:4px 2px; text-align:left; cursor:pointer; }
 .wq-row-title { max-width:100%; font-size:15px; font-weight:600; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .wq-row-meta { font-size:12px; color:#9fb0c9; line-height:1.35; }

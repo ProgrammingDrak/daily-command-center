@@ -99,6 +99,30 @@
       return {...item,status:'completed',needsYou:false,snoozed:false,dueAt:null,onBreak:false,completedAt:entry?Date.parse(entry.body.at):shared.at,savingCompletion:shared?shared.status==='pending':true};
     });
   }
+  // A tap completes at once: the card shows the result in the same frame and the
+  // recorded-time check runs behind it. Hold opens the dialog for notes. A guided
+  // task, a saved review and an open conflict need a decision, so they keep the dialog.
+  const quickCompleting=new Set();
+  async function quickDone(item,node){
+    const id=item.task.id;
+    try{
+      assertActionAccount();
+      const review=reviewEntries().some(entry=>entry.body.action==='done'&&entry.body.taskId===id);
+      if(conflict||review||item.task.properties.guidedDefinitionId)return await transition('done',item);
+      if(quickCompleting.has(id)||!taskAnchor(id)||item.status==='completed'||completionEntries().some(entry=>entry.body.taskId===id)
+          ||document.getElementById('done-modal-overlay')?.classList.contains('open'))return;
+      quickCompleting.add(id);node?.classList.add('is-completing');
+      window.performance?.mark('dcc-completion-quick-start');
+      let preview;
+      try{preview=await previewFor(id);}
+      finally{quickCompleting.delete(id);}
+      assertActionAccount();
+      enqueueCompletion(envelope('done',{taskId:id,expectedRevision:preview.revision}),preview,null);
+    }catch(error){
+      document.querySelector('[data-queue-id="'+CSS.escape(id)+'"]')?.classList.remove('is-completing');
+      warn(error);
+    }
+  }
   function enqueueCompletion(body,preview,note,reviewId){
     assertActionAccount();
     if(conflict)throw new Error('Review the current queue conflict before completing another task.');
@@ -691,7 +715,7 @@
       const glyph={'Very low':'⇊',Low:'↓',Medium:'=',High:'↑','Very high':'⇈'}[priority];
       const readingUrl=DCC.safeUrlAttr?.(row.properties?.readingSession?.url||'');
       const ttl='<span class="ttl" role="button" tabindex="0" aria-label="Open task details: '+esc(task.title)+'" title="'+esc(title)+'">'+esc(foreground?exactTitle:title)+'</span>';
-      const complete=completed||item.savingCompletion?'':'<button type="button" class="wq-complete quick-complete-control" data-queue-action="complete" data-task-id="'+esc(id)+'" title="Tap to complete. Hold for the same completion flow." aria-label="Complete task: '+esc(task.title)+'">'+WQ_ICON.bolt+'</button>';
+      const complete=completed||item.savingCompletion?'':'<button type="button" class="wq-complete quick-complete-control" data-queue-action="complete" data-task-id="'+esc(id)+'" title="Tap to complete. Hold to add notes first." aria-label="Complete task: '+esc(task.title)+'">'+WQ_ICON.bolt+'</button>';
       const prio=completed?'':button('priority',tile?'<span aria-hidden="true">'+glyph+'</span><span class="wq-priority-label">'+priority+'</span>':'<span aria-hidden="true">'+glyph+'</span>',id,'class="wq-priority-symbol'+(tile?' wq-priority-badge':'')+'" data-priority-level="'+level+'" aria-haspopup="dialog" aria-label="'+esc(pLabel)+'" title="'+esc(pLabel)+'"');
       const status='<span class="wq-status" data-wq-status="'+statusKey+'">'+esc(statusLabel)+'</span>';
       const tool=(action,icon,label,extra='')=>button(action,WQ_ICON[icon]+'<span>'+label+'</span>',id,'class="wq-tool'+(action==='delete'?' wq-tool-danger':'')+'" '+extra);
@@ -745,7 +769,8 @@
         copy.addEventListener('click',async event=>{event.preventDefault();event.stopPropagation();const hadFocus=document.activeElement===copy;copy.disabled=true;try{const ok=await DCC.copyText(exactTitle);DCC.toast(ok?'Title copied':'Could not copy title. Select the title and copy it manually.',ok?'success':'error');}finally{copy.disabled=false;if(hadFocus&&document.activeElement===document.body){const current=document.querySelector('[data-queue-id="'+CSS.escape(id)+'"] .wq-copy-title');current?.focus({preventScroll:true});}}});
       }
       node.tabIndex=0;node.draggable=!completed;
-      node.querySelectorAll('[data-queue-action="complete"]').forEach(done=>DCC.bindHoldAction(done,()=>transition('done',item).catch(warn),()=>transition('done',item).catch(warn)));
+      if(quickCompleting.has(id))node.classList.add('is-completing');
+      node.querySelectorAll('[data-queue-action="complete"]').forEach(done=>DCC.bindHoldAction(done,()=>quickDone(item,node),()=>transition('done',item).catch(warn)));
       if(item.onBreak){
         // Cover the whole tile. Keep the underlying layout intact, but remove
         // every covered control from use.

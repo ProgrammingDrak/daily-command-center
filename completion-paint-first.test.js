@@ -44,3 +44,12 @@ test("the task card marks the row before it starts the completion", () => {
   const css = fs.readFileSync(path.join(__dirname, "public/css/dashboard.css"), "utf8");
   assert.match(css, /\.it-list-item\.is-completing\{/);
 });
+
+test("a tap in the Working Queue completes without the dialog; hold keeps it", () => {
+  const source = fs.readFileSync(path.join(__dirname, "public/js/working-queue.js"), "utf8");
+  assert.match(source, /bindHoldAction\(done,\(\)=>quickDone\(item,node\),\(\)=>transition\('done',item\)\.catch\(warn\)\)/);
+  const quick = source.slice(source.indexOf("async function quickDone"), source.indexOf("function enqueueCompletion"));
+  assert.ok(quick.indexOf("classList.add('is-completing')") < quick.indexOf("await previewFor(id)"), "card changes before the network read");
+  assert.match(quick, /conflict\|\|review\|\|item\.task\.properties\.guidedDefinitionId\)return await transition\('done',item\)/, "decisions keep the dialog");
+  assert.match(quick, /enqueueCompletion\(envelope\('done',\{taskId:id,expectedRevision:preview\.revision\}\),preview,null\)/);
+});
